@@ -82,8 +82,14 @@ def projeto(tmp_path_factory):
     for c in ("renda_pc", "empregos", "dist_estacao_km", "publico_alvo_pct", "pib_pc", "salario_medio"):
         ctx[c] = np.nan
     est = _estabelecimentos(g["h3"].tolist())
-    panel = features.build_panel(est, ctx, N_MONTHS)
-    treino = features.build_training_set(est, features.FeatureStore(panel), AS_OF)
+    # Como no dado real, alguns hexágonos têm estabelecimento (pelo centro do CEP) e nenhum endereço do
+    # CNEFE: ficam sem contexto no lakehouse. Contam como concorrentes, mas não viram linha de treino.
+    sem_contexto = sorted(est["h3"].unique())[:3]
+    ctx = ctx[~ctx["h3"].isin(sem_contexto)].reset_index(drop=True)
+    ctx_grade = g[["h3", "bloco"]].merge(ctx.drop(columns=["bloco"]), on="h3", how="left")
+    panel = features.build_panel(est, ctx_grade, N_MONTHS)
+    treino = features.build_training_set(est[~est["h3"].isin(sem_contexto)].reset_index(drop=True),
+                                         features.FeatureStore(panel), AS_OF)
     mes_estado = pd.to_datetime([config.index_to_month(int(t)) + "-01" for t in treino["mes_estado"]]).date
 
     report = {
@@ -106,7 +112,8 @@ def projeto(tmp_path_factory):
     _segmentos(est).to_parquet(P["ml"] / "segmentos.parquet", index=False)
     treino[["cnpj", "h3", "setor", "sobreviveu_24m"]].assign(mes_estado=mes_estado) \
         .to_parquet(P["ml"] / "treino_base.parquet", index=False)
-    return {"P": P, "report": report, "est": est, "treino": treino, "serving": root / "serving"}
+    return {"P": P, "report": report, "est": est, "treino": treino, "serving": root / "serving",
+            "sem_contexto": sem_contexto}
 
 
 @pytest.fixture
@@ -329,6 +336,8 @@ def test_estudo_de_validacao_de_ponta_a_ponta(rapido, tmp_path, monkeypatch):
     sens = r["sensibilidade_inapta"]["cenarios"]
     par = sens["inapta_encerra"]["paridade_com_a_gold"]
     assert par["mesmas_linhas"] and par["maior_diferenca_relativa"] < 1e-5
+    na_gold = pd.read_parquet(rapido["P"]["ml"] / "treino_base.parquet")
+    assert not na_gold["h3"].isin(rapido["sem_contexto"]).any()        # e a paridade vale mesmo com eles de fora
     assert sens["inapta_ativa"]["taxa_sobrevivencia"] > sens["inapta_encerra"]["taxa_sobrevivencia"]
     assert sens["sem_inaptas"]["n_treino"] < sens["inapta_encerra"]["n_treino"] == sens["inapta_ativa"]["n_treino"]
 
@@ -397,6 +406,31 @@ def test_estudo_de_validacao_de_ponta_a_ponta(rapido, tmp_path, monkeypatch):
     parcial["n_treino"] += 1
     (ml / "validacao_parcial.json").write_text(json.dumps(parcial))
     assert not estudo.Progress(ml, {"n_treino": r["n_treino"]}, r["n_treino"], resume=True).has("espacial")
+
+
+def test_validacao_espacial_da_rede_so_e_reaproveitada_se_for_dos_mesmos_dados(tmp_path):
+    P = {"ml": tmp_path}
+    result = {"n_treino": 1000, "espacial": {"gbdt": {"auc_por_fold": [0.61, 0.62]}}}
+    assert estudo.saved_gnn_cv(P, result) is None                       # o pipeline ainda não rodou
+    gnn = {"auc": 0.617, "auc_dp": 0.01, "auc_setor_ano": 0.53, "auc_por_fold": [0.6, 0.63]}
+    salvo = {"n_treino": 1000, "gbdt": {"auc_por_fold": [0.61, 0.62]}, "gnn": gnn}
+    (tmp_path / "metricas.json").write_text(json.dumps(salvo))
+    assert estudo.saved_gnn_cv(P, result) == gnn
+    for mudanca in ({"n_treino": 999}, {"gbdt": {"auc_por_fold": [0.61, 0.6201]}},      # outra amostra, outro modelo
+                    {"gnn": {"auc": 0.617}}):                                            # métricas do formato antigo
+        (tmp_path / "metricas.json").write_text(json.dumps(salvo | mudanca))
+        assert estudo.saved_gnn_cv(P, result) is None
+    (tmp_path / "metricas.json").write_text(json.dumps({k: v for k, v in salvo.items() if k != "gnn"}))
+    assert estudo.saved_gnn_cv(P, result) is None                       # validação feita sem a rede
+
+
+def test_conjuntos_candidatos_com_e_sem_combinacoes(rapido):
+    store = pipeline.load_inputs(rapido["P"], candidates=True).store
+    completos, simples = estudo.arms(store), estudo.arms(store, combos=False)
+    assert list(simples) == ["base", "entorno", "historico", "epoca"]
+    assert list(completos) == [*simples, "local", "todas"]
+    assert completos["todas"] == store.candidates and "epoca" not in completos["local"]
+    assert all(conj[:len(simples["base"])] == simples["base"] for conj in completos.values())
 
 
 def test_numeros_do_relatorio_em_portugues():

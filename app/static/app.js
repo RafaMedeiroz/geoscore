@@ -441,8 +441,8 @@ function openSheet() {
       (treina só com aberturas de desfecho já conhecido e prevê as de ${m.validacao.anos_de_teste[0]} a
       ${m.validacao.anos_de_teste.at(-1)}, ano a ano), o AUC é ${f4(m.validacao.auc_temporal)}, contra
       ${f4(m.validacao.auc_temporal_setor)} da taxa do setor; em lugar novo e ano futuro ao mesmo tempo,
-      ${f4(m.validacao.auc_espaco_tempo)}. Comparando apenas negócios do mesmo setor abertos no mesmo ano, que é o
-      sinal do local sem a ajuda da época, ${f4(m.validacao.auc_dentro_de_setor_e_ano)}. A precisão média para prever
+      ${f4(m.validacao.auc_espaco_tempo)}. Comparando apenas negócios do mesmo setor abertos no mesmo ano, o que
+      tira da conta o efeito do ano, ${f4(m.validacao.auc_dentro_de_setor_e_ano)}. A precisão média para prever
       o encerramento é ${f4(m.validacao.pr_auc_fechamento)}, sobre um piso de ${f4(m.validacao.taxa_fechamento)}, e o
       erro médio de calibração é de ${nf1.format(m.validacao.ece * 100)} p.p.</p>` : ""}
       ${m.por_setor ? `<p style="margin-top:8px">Por setor: ${state.meta.setores.map((x) => { const v = m.por_setor[x.key]; return v ?

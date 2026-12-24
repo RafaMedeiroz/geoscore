@@ -538,7 +538,8 @@ def model_summary(cv: dict, champion: str, study: dict | None = None) -> dict:
         "por_setor": cv.get("por_setor"),
         "gbdt_cv_aleatoria_auc": round(cv["gbdt_cv_aleatoria_auc"], 4),
         "teto_auc": None if cv.get("teto_auc") is None else round(cv["teto_auc"], 4),
-        "validacao": None if study is None else study.get("resumo_app"),
+        "validacao": None if study is None else {k: round(v, 4) if isinstance(v, float) else v
+                                                 for k, v in (study.get("resumo_app") or {}).items()} or None,
     }
 
 

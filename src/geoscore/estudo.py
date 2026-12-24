@@ -66,14 +66,19 @@ def _clean(obj):
     return obj
 
 
-def arms(store: features.FeatureStore) -> dict[str, list[str]]:
-    """Conjuntos de features comparados: a base e a base somada a cada grupo candidato com fonte."""
+def arms(store: features.FeatureStore, combos: bool = True) -> dict[str, list[str]]:
+    """Conjuntos de features comparados: a base e a base somada a cada grupo candidato com fonte.
+
+    Com `combos`, entram também as combinações: "local" (entorno + histórico) e "todas".
+    """
     base = [c for c in store.candidates if c in features.BASE_FEATURES]
     out = {"base": base}
     for name, cols in features.CANDIDATE_GROUPS.items():
         have = [c for c in cols if c in store.candidates]
         if have:
             out[name] = base + have
+    if not combos:
+        return out
     do_local = features.ENTORNO_FEATURES + features.HISTORICO_FEATURES
     if "entorno" in out and "historico" in out:          # tudo que descreve o lugar, sem o calendário
         out["local"] = base + [c for c in store.candidates if c in do_local]
@@ -101,13 +106,15 @@ def scenario_training_set(inputs: pipeline.ModelInputs, scenario: str, as_of: st
     É o mesmo caminho que o teste de paridade compara com a gold em SQL.
     """
     assert inputs.est is not None
-    # Como na gold: só hexágonos da grade que têm contexto no lakehouse (algum endereço do CNEFE).
-    cells = set(inputs.ctx.loc[inputs.ctx["populacao"].notna(), "h3"])
     est = scenario_est(inputs.est, scenario)
-    est = est[est["h3"].isin(cells)].reset_index(drop=True)
+    est = est[est["h3"].isin(set(inputs.panel.cells))].reset_index(drop=True)
     n_months = config.month_to_index(as_of[:7])
+    # Como na gold: todo estabelecimento da grade conta como concorrente no painel, mas só vira
+    # linha de treino quem está em hexágono com contexto no lakehouse (algum endereço do CNEFE).
     panel = features.build_panel(est, inputs.ctx, n_months, inputs.perfil)
-    train = features.build_training_set(est, features.FeatureStore(panel), as_of)
+    com_contexto = set(inputs.ctx.loc[inputs.ctx["populacao"].notna(), "h3"])
+    rows = est[est["h3"].isin(com_contexto)].reset_index(drop=True)
+    train = features.build_training_set(rows, features.FeatureStore(panel), as_of)
     return train, train["hex_idx"].map(inputs.ctx["bloco"])
 
 
@@ -192,10 +199,15 @@ class Progress:
                 self.result, self.pred = saved, pd.read_parquet(self.pred_path)
                 print(f"   retomando: etapas já concluídas: {', '.join(saved['etapas']) or 'nenhuma'}")
             else:
-                print("   o parcial em disco é de outros dados ou de outras features: começando do zero")
+                print("   o parcial em disco é de outros dados: começando do zero")
 
     def has(self, step: str) -> bool:
         return step in self.result["etapas"]
+
+    def forget(self, step: str) -> None:
+        """Desmarca uma etapa para que ela seja refeita nesta execução."""
+        if step in self.result["etapas"]:
+            self.result["etapas"].remove(step)
 
     def save(self, step: str | None = None) -> None:
         """Grava o parcial; com `step`, marca a etapa como concluída."""
@@ -238,13 +250,33 @@ def _candidate(name: str, cols: list[str], n_base: int, inputs: pipeline.ModelIn
     return cand
 
 
+def saved_gnn_cv(P: dict, result: dict) -> dict | None:
+    """Validação espacial da rede de grafos já gravada pelo pipeline em `metricas.json`, se for dos mesmos dados.
+
+    É o mesmo reaproveitamento do `--skip-cv` do pipeline. Só vale quando o arquivo tem a rede e
+    o gradient boosting de lá bate, fold a fold, com o que este estudo acabou de calcular: mesma
+    amostra, mesmos folds, mesmo modelo de comparação.
+    """
+    path = P["ml"] / "metricas.json"
+    if not path.exists():
+        return None
+    saved = json.loads(path.read_text())
+    same = (saved.get("n_treino") == result["n_treino"] and "auc_setor_ano" in saved.get("gnn", {})
+            and np.allclose(saved["gbdt"]["auc_por_fold"], result["espacial"]["gbdt"]["auc_por_fold"], atol=1e-12))
+    return saved["gnn"] if same else None
+
+
 def run(source: str = "real", with_gnn: bool = True, bootstrap: int = 500, save_to: Path | None = None,
-        report_to: Path | None = None, resume: bool = False) -> dict:
+        report_to: Path | None = None, resume: bool = False, combos: bool = True,
+        reuse_gnn_cv: bool = False, redo: tuple[str, ...] = ()) -> dict:
     """Roda o estudo sobre os extratos de `source` e grava `validacao.json`.
 
     `save_to` recebe uma cópia do JSON e `report_to`, o relatório em Markdown. Com `resume`, as
     etapas já gravadas no parcial são reaproveitadas. As etapas da rede de grafos ficam por
     último: são as mais caras, e tudo o que não depende delas já está em disco quando começam.
+    `reuse_gnn_cv` aproveita a validação espacial da rede que o pipeline já gravou, quando é dos
+    mesmos dados; nesse caso não há previsões da rede para o bootstrap contra o gradient boosting.
+    `redo` lista etapas do parcial a refazer mesmo que já estejam concluídas.
     """
     t_start = time.time()
     P = pipeline.paths(source if config.PROFILE.key == "demo" else "real")
@@ -254,7 +286,7 @@ def run(source: str = "real", with_gnn: bool = True, bootstrap: int = 500, save_
     t0 = _step("Entradas: painel, features adotadas e candidatas")
     inputs = pipeline.load_inputs(P, candidates=True)
     train, y, store = inputs.train, inputs.y, inputs.store
-    grupos = arms(store)
+    grupos = arms(store, combos)
     n_base = len(grupos["base"]) - 1
     use_gnn = with_gnn and config.PROFILE.use_gnn
     folds = evaluate.spatial_folds(inputs.blocks)
@@ -264,10 +296,15 @@ def run(source: str = "real", with_gnn: bool = True, bootstrap: int = 500, save_
     print(f"   {len(train):,} linhas de treino; conjuntos de features: "
           + ", ".join(f"{k} ({len(v) - 1})" for k, v in grupos.items()) + f"  [{time.time() - t0:.0f}s]")
 
+    # O que identifica os dados do parcial. Não cobre mudança de código nem de features adotadas:
+    # depois de mexer nisso, rode sem --retomar.
     key = {"fonte": source, "data_de_corte": as_of, "n_treino": len(train), "taxa_sobrevivencia": float(y.mean()),
-           "margem_de_troca": scoring.CHALLENGER_MARGIN, "features": {k: len(v) - 1 for k, v in grupos.items()}}
+           "margem_de_troca": scoring.CHALLENGER_MARGIN}
     prog = Progress(P["ml"], key, len(train), resume)
+    for step in redo:
+        prog.forget(step)
     result = prog.result
+    result["features"] = {k: len(v) - 1 for k, v in grupos.items()}
     truth_path = P["ml"] / "verdade.parquet"
     truth = pd.read_parquet(truth_path) if truth_path.exists() and source == "sintetico" else None
 
@@ -370,6 +407,14 @@ def run(source: str = "real", with_gnn: bool = True, bootstrap: int = 500, save_
     # ---- 7. rede de grafos, por último ---------------------------------------------------
     if use_gnn:
         node_x, adj = pipeline.graph_inputs(inputs, True)
+        saved = saved_gnn_cv(P, result) if reuse_gnn_cv and not prog.has("gnn_espacial") else None
+        if saved is not None:
+            _step("7. Rede de grafos: validação espacial reaproveitada do metricas.json do pipeline")
+            result["espacial"]["gnn"] = saved
+            result["espacial"]["gnn_reaproveitada_do_pipeline"] = True
+            print(f"   GNN {saved['auc']:.4f} ± {saved['auc_dp']:.4f} (sem bootstrap contra o gradient boosting)")
+            prog.save("gnn_espacial")
+            result = prog.result
         if not prog.has("gnn_espacial"):
             _step("7. Rede de grafos: validação espacial")
             cv = pipeline.spatial_cv(inputs, node_x, adj, truth)
@@ -392,8 +437,9 @@ def run(source: str = "real", with_gnn: bool = True, bootstrap: int = 500, save_
             prog.save("gnn_temporal")
             result = prog.result
         for k in ("gnn_menos_gbdt", "temporal_gnn_menos_gbdt"):
-            v = result["bootstrap"][k]
-            print(f"   {k}: {v['diferenca']:+.4f}  IC95 [{v['ic95'][0]:+.4f}, {v['ic95'][1]:+.4f}]")
+            if k in result["bootstrap"]:
+                v = result["bootstrap"][k]
+                print(f"   {k}: {v['diferenca']:+.4f}  IC95 [{v['ic95'][0]:+.4f}, {v['ic95'][1]:+.4f}]")
 
     result["resumo_app"] = app_summary(result)
     result["bootstrap_reamostragens"] = bootstrap
@@ -418,13 +464,21 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--sem-gnn", action="store_true", help="não treina a rede de grafos (bem mais rápido)")
     ap.add_argument("--bootstrap", type=int, default=500, help="reamostragens do bootstrap por blocos")
     ap.add_argument("--retomar", action="store_true", help="reaproveita as etapas já gravadas no parcial")
+    ap.add_argument("--refazer", default="",
+                    help="com --retomar: etapas a refazer, separadas por vírgula (espacial, referencias, temporal, "
+                         "bootstrap, sensibilidade, candidatas, gnn_espacial, gnn_temporal)")
+    ap.add_argument("--sem-combinacoes", action="store_true",
+                    help="avalia cada grupo candidato sozinho, sem as combinações (dois conjuntos a menos)")
+    ap.add_argument("--reaproveitar-gnn-espacial", action="store_true",
+                    help="usa a validação espacial da rede já gravada pelo pipeline, se for dos mesmos dados")
     ap.add_argument("--threads", type=int, default=0,
                     help="limite de threads do treino (0 = todas); use em máquina compartilhada")
     ap.add_argument("--registrar", default=None, help="grava também uma cópia do resultado neste arquivo")
     ap.add_argument("--relatorio", default=None, help="grava o relatório em Markdown neste arquivo")
     a = ap.parse_args(argv)
     args = (a.source, not a.sem_gnn, a.bootstrap, Path(a.registrar) if a.registrar else None,
-            Path(a.relatorio) if a.relatorio else None, a.retomar)
+            Path(a.relatorio) if a.relatorio else None, a.retomar, not a.sem_combinacoes,
+            a.reaproveitar_gnn_espacial, tuple(x for x in a.refazer.split(",") if x))
     if a.threads > 0:
         # Com mais threads do que núcleos livres, as do OpenMP passam o tempo esperando umas pelas outras.
         import torch

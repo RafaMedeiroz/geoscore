@@ -166,6 +166,10 @@ def render(r: dict) -> str:
         f"Bootstrap com {r['bootstrap_reamostragens']} reamostragens de blocos espaciais "
         "inteiros dentro de cada fold (na temporal, de meses de abertura dentro de cada ano).",
         bootstrap_table(r),
+        *(["A validação espacial da rede de grafos foi reaproveitada do `metricas.json` gravado pelo pipeline "
+           "(mesma amostra, mesmos folds, gradient boosting idêntico fold a fold). Sem as previsões dela, não há "
+           "intervalo para a diferença entre a rede e o gradient boosting na validação espacial."]
+          if r["espacial"].get("gnn_reaproveitada_do_pipeline") else []),
         "## 4. O que cada variável explica sozinha",
         singles_table(r),
     ]
