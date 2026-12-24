@@ -36,7 +36,8 @@ lake:             ## só o lakehouse real; rodar duas vezes mostra que a carga �
 	GEOSCORE_SPARK_MEMORY=6g $(PY) -m geoscore.lakehouse --landing data/landing_real --lake data/lake_real
 
 validacao:        ## estudo de validação sobre os extratos do dado real (~30 min com a rede de grafos; rode `make real` antes)
-	$(PY) -m geoscore.estudo --source real --registrar docs/resultados/validacao_real.json --relatorio docs/validacao.md
+	$(PY) -m geoscore.estudo --source real --registrar docs/resultados/validacao_real.json
+	$(PY) -m geoscore.relatorio docs/resultados/validacao_real.json docs/validacao.md --readme README.md
 
 # ---- cidade sintética: o mesmo fluxo, sem baixar nada ---------------------------------------
 demo:             ## gera a cidade, roda lakehouse e modelos e grava app/data_sintetico (~8 min)

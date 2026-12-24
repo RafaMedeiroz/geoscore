@@ -193,6 +193,18 @@ def test_entradas_dos_modelos(rapido):
     assert node_x.shape[:2] == (N_MONTHS, len(inputs.panel.cells)) and adj.shape[0] == len(inputs.panel.cells)
 
 
+def test_teto_teorico_so_existe_com_a_verdade_do_simulador(rapido):
+    inputs = pipeline.load_inputs(rapido["P"])
+    rng = np.random.default_rng(0)
+    # "verdade" de mentira: a probabilidade real é o próprio desfecho com ruído, então o teto é alto
+    verdade = pd.DataFrame({"cnpj": inputs.train["cnpj"],
+                            "p_local_real": inputs.y * 0.5 + rng.uniform(0, 0.5, len(inputs.train))})
+    cv = pipeline.spatial_cv(inputs, None, None, verdade)
+    assert cv["teto_auc"] > 0.9 > cv["gbdt"]["auc"] and "gnn" not in cv
+    assert set(cv["_res"]["oof"]) == {"gbdt", "setor"} and len(cv["_res"]["folds"]) == len(inputs.train)
+    assert pipeline.spatial_cv(inputs, None, None)["teto_auc"] is None
+
+
 def test_pipeline_do_extrato_ao_contrato_do_app(rapido, monkeypatch):
     P, serving = rapido["P"], rapido["serving"]
     chamadas = []
@@ -245,8 +257,8 @@ def test_pipeline_do_extrato_ao_contrato_do_app(rapido, monkeypatch):
 
 def test_skip_lake_e_skip_cv_reaproveitam_a_execucao_anterior(rapido, monkeypatch, tmp_path):
     P = rapido["P"]
-    if not (P["ml"] / "metricas.json").exists():
-        pytest.skip("depende das métricas gravadas pelo teste anterior")
+    if not (P["ml"] / "metricas.json").exists():          # rodando sozinho: faz a primeira execução aqui
+        pipeline.run("real", skip_lake=True, serving_dir=tmp_path / "primeira", use_gnn=False)
 
     def proibido(*args, **kwargs):
         raise AssertionError("esta etapa não deveria rodar")
@@ -294,7 +306,12 @@ def test_cenarios_de_tratamento_da_situacao_inapta(projeto):
 
 def test_estudo_de_validacao_de_ponta_a_ponta(rapido, tmp_path):
     copia, md_path = tmp_path / "validacao.json", tmp_path / "docs" / "validacao.md"
+    metricas = rapido["P"]["ml"] / "metricas.json"
+    metricas.write_text('{"sentinela": true}')
     r = estudo.run("real", with_gnn=False, bootstrap=20, save_to=copia, report_to=md_path)
+    # sem a rede de grafos o estudo não sobrescreve as métricas que o pipeline reaproveita
+    assert metricas.read_text() == '{"sentinela": true}'
+    metricas.unlink()
     assert json.loads(copia.read_text()) == json.loads((rapido["P"]["ml"] / "validacao.json").read_text())
     assert r["n_treino"] == len(rapido["treino"]) and r["data_de_corte"] == AS_OF
 
@@ -337,6 +354,14 @@ def test_estudo_de_validacao_de_ponta_a_ponta(rapido, tmp_path):
     assert f"| Gradient boosting | {relatorio.n(r['espacial']['gbdt']['auc'])} |" in md
     assert "Rede de grafos (GraphSAGE)" not in md and "| Controle de época | 1 |" in md
     assert md.count("\n| 20") >= len(estudo.TEST_YEARS)          # uma linha por ano de teste
+
+    # e as tabelas do README são reescritas entre os marcadores, sem tocar no resto do texto
+    readme = "Antes.\n<!-- validacao:setores -->\ntabela velha\n<!-- /validacao:setores -->\nDepois."
+    novo = relatorio.update_readme(readme, r)
+    assert novo.startswith("Antes.\n<!-- validacao:setores -->\n| Setor |") and novo.endswith("-->\nDepois.")
+    assert "tabela velha" not in novo and relatorio.update_readme(novo, r) == novo
+    with pytest.raises(KeyError):
+        relatorio.update_readme("<!-- validacao:inexistente -->x<!-- /validacao:inexistente -->", r)
 
 
 def test_numeros_do_relatorio_em_portugues():

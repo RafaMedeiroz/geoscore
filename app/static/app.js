@@ -511,7 +511,9 @@ async function boot() {
   $("demo-pill").hidden = meta.dados.modo !== "sintetico";
   map.jumpTo({ center: meta.cidade.center, zoom: meta.cidade.zoom ?? 10.3 });
   const m = meta.modelo;
-  $("model-chip-text").textContent = `${MODEL_NAMES[m.campeao]} · AUC ${m[m.campeao].auc.toFixed(2).replace(".", ",")} em validação espacial`;
+  const auc2 = (v) => v.toFixed(2).replace(".", ",");
+  $("model-chip-text").textContent = `${MODEL_NAMES[m.campeao]} · AUC ${auc2(m[m.campeao].auc)} em validação espacial`
+    + (m.validacao && m.campeao === "gbdt" ? `, ${auc2(m.validacao.auc_temporal)} na temporal` : "");
   $("sectors").hidden = meta.setores.length < 2;
   segmented($("sectors"), meta.setores, meta.setores[0].key, setSector);
   segmented($("metrics"), Object.entries(METRICS).map(([key, v]) => ({ key, label: v.label })), state.metric, (v) => {

@@ -199,7 +199,10 @@ def run(source: str = "real", with_gnn: bool = True, bootstrap: int = 500, save_
     truth = pd.read_parquet(truth_path) if truth_path.exists() and source == "sintetico" else None
     cv = pipeline.spatial_cv(inputs, node_x, adj, truth)
     esp = cv.pop("_res")
-    (P["ml"] / "metricas.json").write_text(json.dumps(cv, indent=2))     # o pipeline reaproveita com --skip-cv
+    if node_x is not None or not config.PROFILE.use_gnn:
+        # Mesma validação que o pipeline faria: ele pode reaproveitar com --skip-cv. Com --sem-gnn
+        # o arquivo não é tocado, para a comparação com a rede de grafos não se perder.
+        (P["ml"] / "metricas.json").write_text(json.dumps(cv, indent=2))
     pipeline.print_cv(cv)
     result["espacial"] = {k: cv[k] for k in ("gbdt", "gnn", "setor") if k in cv}
     result["espacial"]["gbdt_cv_aleatoria_auc"] = cv["gbdt_cv_aleatoria_auc"]
@@ -210,8 +213,8 @@ def run(source: str = "real", with_gnn: bool = True, bootstrap: int = 500, save_
     _step("2. Referências de uma variável só")
     singles = [c for c in store.features if c != "setor_idx"] + ["mes_estado"]
     uma = evaluate.single_feature_baselines(train, folds, singles)
-    com_setor = evaluate.single_feature_baselines(train, folds, ["mes_estado", max(uma, key=lambda c: uma[c]["auc"])],
-                                                  with_sector=True)
+    # A referência mais dura: setor e mês de abertura, sem nenhuma informação do endereço.
+    com_setor = evaluate.single_feature_baselines(train, folds, ["mes_estado"], with_sector=True)
     ordem = sorted(uma, key=lambda c: -uma[c]["auc"])
     result["uma_variavel"] = {c: uma[c] for c in ordem}
     result["setor_mais_uma_variavel"] = com_setor

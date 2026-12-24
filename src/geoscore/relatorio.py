@@ -1,12 +1,16 @@
 """Relatório do estudo de validação em Markdown, gerado do `validacao.json`.
 
     python -m geoscore.relatorio data/ml_real/validacao.json docs/validacao.md
+    python -m geoscore.relatorio data/ml_real/validacao.json docs/validacao.md --readme README.md
 
-As tabelas do README saem daqui: nenhum número é copiado à mão.
+Com `--readme`, as tabelas do README que ficam entre os marcadores `<!-- validacao:NOME -->` e
+`<!-- /validacao:NOME -->` são reescritas a partir do mesmo JSON: nenhum número de tabela é
+copiado à mão.
 """
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -186,12 +190,36 @@ def render(r: dict) -> str:
     return "\n\n".join(parts) + "\n"
 
 
+README_TABLES = {"espacial": spatial_table, "desenhos": designs_table, "anos": years_table,
+                 "bootstrap": bootstrap_table, "sensibilidade": sensitivity_table, "candidatas": candidates_table,
+                 "setores": sectors_table}
+
+
+def update_readme(text: str, r: dict) -> str:
+    """Reescreve os blocos marcados do README com as tabelas do estudo. Marcador desconhecido é erro."""
+    def fill(match: re.Match) -> str:
+        name = match.group(1)
+        if name not in README_TABLES:
+            raise KeyError(f"Marcador de tabela desconhecido no README: {name}")
+        return f"<!-- validacao:{name} -->\n{README_TABLES[name](r)}\n<!-- /validacao:{name} -->"
+
+    return re.sub(r"<!-- validacao:(\w+) -->.*?<!-- /validacao:\1 -->", fill, text, flags=re.DOTALL)
+
+
 def main(argv: list[str] | None = None) -> None:
     args = sys.argv[1:] if argv is None else argv
+    readme = None
+    if "--readme" in args:
+        i = args.index("--readme")
+        readme, args = Path(args[i + 1]), args[:i] + args[i + 2:]
     if len(args) != 2:
         raise SystemExit(__doc__)
-    Path(args[1]).write_text(render(json.loads(Path(args[0]).read_text())))
+    result = json.loads(Path(args[0]).read_text())
+    Path(args[1]).write_text(render(result))
     print(f"Relatório gravado em {args[1]}")
+    if readme is not None:
+        readme.write_text(update_readme(readme.read_text(), result))
+        print(f"Tabelas atualizadas em {readme}")
 
 
 if __name__ == "__main__":
