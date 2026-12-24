@@ -80,12 +80,12 @@ REFERENCE_POINTS = [
 #   jw: peso dos empregos na demanda                    rent: penalidade em área de aluguel caro
 #   pandemic: probabilidade extra de fechar entre 2020-04 e 2021-03
 SECTOR_PARAMS = {
-    "farmacia":        dict(total=14500, b0=1.25, a_pop=0.30, a_inc=0.05, a_inc2=0.00, a_jobs=0.12, a_tr=0.10, c=1.00, inc_e=0.2, jw=0.15, rent=0.10, pandemic=0.00),
-    "restaurante":     dict(total=60000, b0=0.85, a_pop=0.05, a_inc=0.30, a_inc2=0.00, a_jobs=0.40, a_tr=0.12, c=0.90, inc_e=0.6, jw=0.90, rent=0.25, pandemic=0.10),
-    "cafe_lanchonete": dict(total=66000, b0=0.80, a_pop=0.12, a_inc=0.12, a_inc2=0.00, a_jobs=0.40, a_tr=0.22, c=0.85, inc_e=0.4, jw=1.00, rent=0.22, pandemic=0.08),
-    "academia":        dict(total=9500,  b0=1.05, a_pop=0.30, a_inc=0.40, a_inc2=0.00, a_jobs=0.10, a_tr=0.06, c=1.10, inc_e=0.7, jw=0.20, rent=0.20, pandemic=0.14),
-    "pet_shop":        dict(total=14500, b0=1.15, a_pop=0.25, a_inc=0.45, a_inc2=0.00, a_jobs=0.00, a_tr=0.00, c=1.00, inc_e=0.7, jw=0.05, rent=0.15, pandemic=0.00),
-    "minimercado":     dict(total=35000, b0=1.00, a_pop=0.45, a_inc=-0.15, a_inc2=-0.12, a_jobs=0.00, a_tr=0.05, c=0.95, inc_e=-0.1, jw=0.05, rent=0.12, pandemic=0.00),
+    "farmacia":        dict(total=14500, b0=1.25, a_pop=0.30, a_inc=0.05, a_inc2=0.00, a_jobs=0.12, a_tr=0.10, c=1.00, inc_e=0.2, jw=0.15, rent=0.10, pandemic=0.00),   # noqa: E501
+    "restaurante":     dict(total=60000, b0=0.85, a_pop=0.05, a_inc=0.30, a_inc2=0.00, a_jobs=0.40, a_tr=0.12, c=0.90, inc_e=0.6, jw=0.90, rent=0.25, pandemic=0.10),   # noqa: E501
+    "cafe_lanchonete": dict(total=66000, b0=0.80, a_pop=0.12, a_inc=0.12, a_inc2=0.00, a_jobs=0.40, a_tr=0.22, c=0.85, inc_e=0.4, jw=1.00, rent=0.22, pandemic=0.08),   # noqa: E501
+    "academia":        dict(total=9500,  b0=1.05, a_pop=0.30, a_inc=0.40, a_inc2=0.00, a_jobs=0.10, a_tr=0.06, c=1.10, inc_e=0.7, jw=0.20, rent=0.20, pandemic=0.14),   # noqa: E501
+    "pet_shop":        dict(total=14500, b0=1.15, a_pop=0.25, a_inc=0.45, a_inc2=0.00, a_jobs=0.00, a_tr=0.00, c=1.00, inc_e=0.7, jw=0.05, rent=0.15, pandemic=0.00),   # noqa: E501
+    "minimercado":     dict(total=35000, b0=1.00, a_pop=0.45, a_inc=-0.15, a_inc2=-0.12, a_jobs=0.00, a_tr=0.05, c=0.95, inc_e=-0.1, jw=0.05, rent=0.12, pandemic=0.00),   # noqa: E501
 }
 
 WEIBULL_K = 0.9            # risco decrescente: a mortalidade é maior nos primeiros meses
@@ -224,7 +224,6 @@ def simulate(seed: int = config.SEED) -> dict:
     month_start = (np.datetime64(config.HISTORY_START, "M") + np.arange(n_months + 1)).astype("datetime64[D]")
     snapshot_day = month_start[n_months]
     pan_start = np.datetime64("2020-04-01")
-    pan_end = np.datetime64("2021-04-01")
     years = np.arange(n_months) / 12.0
     trend = 1.015 ** years
     month_labels = np.datetime64(config.HISTORY_START, "M") + np.arange(n_months)
@@ -369,7 +368,8 @@ def _address_fabric(ctx: pd.DataFrame, est_hex: np.ndarray, rng) -> dict:
 
     dom = addr[addr["especie"] == "1"].groupby(["hex_idx", "cd_setor"]).size().rename("dom").reset_index()
     dom["pessoas"] = np.floor(pop[dom["hex_idx"]] * dom["dom"] / n_dom[dom["hex_idx"]]).astype(int)
-    falta = pd.Series(pop).reindex(dom["hex_idx"]).to_numpy() - dom.groupby("hex_idx")["pessoas"].transform("sum").to_numpy()
+    alocado = dom.groupby("hex_idx")["pessoas"].transform("sum").to_numpy()
+    falta = pd.Series(pop).reindex(dom["hex_idx"]).to_numpy() - alocado
     first = ~dom.duplicated("hex_idx")
     dom.loc[first, "pessoas"] += falta[first.to_numpy()].astype(int)           # a soma por hexágono fecha exata
 
@@ -450,10 +450,10 @@ def write_landing(sim: dict, dest: Path, n_refs: int = LANDING_REFS) -> dict:
         snap["motivo_situacao_cadastral"] = np.where(is_baixa, "01", "00")
         snap = snap[opened < cutoff]
         _write_csv(snap, dest / "cnpj" / "estabelecimentos" / f"ref={ref}" / "Estabelecimentos0.csv.gz", header=False)
-        counts[ref] = int(len(snap))
+        counts[ref] = len(snap)
 
     manifest = {"modo": "sintetico", "seed": sim["seed"], "referencias": counts,
-                "enderecos_cnefe": int(len(cnefe)), "setores_censo": int(len(censo)),
+                "enderecos_cnefe": len(cnefe), "setores_censo": len(censo),
                 "aviso": "Dados sintéticos de demonstração. Nenhum registro é real."}
     (dest / "_manifest").mkdir(parents=True, exist_ok=True)
     (dest / "_manifest" / "sintetico.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False))

@@ -41,10 +41,11 @@ import urllib.error
 import urllib.request
 import zipfile
 import zlib
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Callable, Iterable, Iterator
+from typing import IO, Any
 from xml.etree import ElementTree
 
 # Compartilhamento público da Receita (Nextcloud). O caminho antigo
@@ -150,7 +151,7 @@ def download(url: str, dest: Path, expected_size: int | None = None) -> Path:
 
 
 # --------------------------------------------------------------------------- leitura dos ZIPs
-def zip_member_stream(zip_path: Path) -> io.BufferedIOBase:
+def zip_member_stream(zip_path: Path) -> IO[bytes]:
     """Stream binário do primeiro (e único) arquivo dentro do ZIP."""
     zf = zipfile.ZipFile(zip_path)
     return zf.open(zf.namelist()[0])
@@ -257,7 +258,7 @@ class Manifest:
         with self.lock:
             self.data["arquivos"][key] = {
                 "origem": signature, "saida": str(output), "bytes_saida": output.stat().st_size,
-                "ingerido_em": datetime.now(timezone.utc).isoformat(timespec="seconds"), **stats,
+                "ingerido_em": datetime.now(UTC).isoformat(timespec="seconds"), **stats,
             }
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self.path.write_text(json.dumps(self.data, indent=2, ensure_ascii=False))
@@ -280,7 +281,8 @@ def _run(label: str, key: str, url: str, size: int | None, signature: dict, out:
     t0 = time.time()
     mb = f"{size / 1e6:,.0f} MB" if size else "tamanho desconhecido"
     partial = bool(smoke_bytes) and (size is None or size > SMOKE_FULL_BELOW)
-    print(f"  {label}: {'amostra de ' + str(smoke_bytes // 1_000_000) + ' MB de ' + mb if partial else mb} ...", flush=True)
+    amostra = f"amostra de {(smoke_bytes or 0) // 1_000_000} MB de {mb}" if partial else mb
+    print(f"  {label}: {amostra} ...", flush=True)
     stream, cleanup = _source_stream(url, size, workdir, smoke_bytes)
     try:
         stats = filter_csv(stream, out, **filter_kwargs)
@@ -316,8 +318,14 @@ def ingest_cnpj(dest: Path, ref: str, tom: str, parts: set[int], keep_contact: b
         raise SystemExit(f"Mês {month} ainda não tem arquivos de estabelecimentos.")
     manifest = Manifest(dest / "_manifest" / f"cnpj_ref={month}.json")
 
+    def part_number(name: str) -> int:
+        found = re.search(r"\d+", name)
+        if found is None:
+            raise ValueError(f"Arquivo sem número de parte: {name}")
+        return int(found.group())
+
     def one(name: str) -> None:
-        n = int(re.search(r"\d+", name).group())
+        n = part_number(name)
         entry = files[name]
         _run(name, name, f"{RFB_SHARE}/{month}/{name}", entry["size"],
              {"tamanho": entry["size"], "modificado": entry["modified"], "contato": keep_contact, **scope},
@@ -326,8 +334,7 @@ def ingest_cnpj(dest: Path, ref: str, tom: str, parts: set[int], keep_contact: b
              encoding="latin-1", has_header=False, n_cols=ESTAB_N_COLS,
              blank_cols=() if keep_contact else ESTAB_COLS_CONTATO)
 
-    names = [n for n in sorted(files, key=lambda n: int(re.search(r"\d+", n).group()))
-             if not parts or int(re.search(r"\d+", n).group()) in parts]
+    names = [n for n in sorted(files, key=part_number) if not parts or part_number(n) in parts]
     if workers > 1:
         with ThreadPoolExecutor(max_workers=workers) as pool:
             list(pool.map(one, names))      # list() propaga qualquer exceção
@@ -337,7 +344,8 @@ def ingest_cnpj(dest: Path, ref: str, tom: str, parts: set[int], keep_contact: b
 
 
 # Colunas do CNEFE que o pipeline usa. No recorte estadual só elas são gravadas.
-CNEFE_COLS = ["COD_MUNICIPIO", "COD_SETOR", "CEP", "NUM_ENDERECO", "LATITUDE", "LONGITUDE", "NV_GEO_COORD", "COD_ESPECIE"]
+CNEFE_COLS = ["COD_MUNICIPIO", "COD_SETOR", "CEP", "NUM_ENDERECO", "LATITUDE", "LONGITUDE", "NV_GEO_COORD",
+              "COD_ESPECIE"]
 
 
 def ingest_cnefe(dest: Path, uf: str, ibge: str | None, workdir: Path, smoke_bytes: int | None) -> None:
@@ -356,7 +364,7 @@ def ingest_cnefe(dest: Path, uf: str, ibge: str | None, workdir: Path, smoke_byt
 
 # Agregados do Censo 2022 por setor censitário. `chave` é o nome da coluna do setor em cada arquivo;
 # `colunas` lista o que o pipeline usa (None = todas). Nenhuma variável de cor ou raça é ingerida.
-CENSO_TEMAS = {
+CENSO_TEMAS: dict[str, dict[str, Any]] = {
     "basico": {"arquivo": r"Agregados_por_setores_basico_BR[^\"]*\.zip", "chave": "CD_SETOR", "colunas": None},
     # população por faixa etária
     "demografia": {"arquivo": r"Agregados_por_setores_demografia_BR[^\"]*\.zip", "chave": "CD_setor",
@@ -378,11 +386,11 @@ def ingest_censo(dest: Path, ibge: str | None, workdir: Path, smoke_bytes: int |
         print(f"\n▸ IBGE · Censo 2022, agregados por setor: {tema} · {scope}", flush=True)
         name = ibge_find(IBGE_CENSO_DIR, spec["arquivo"])
         url = IBGE_CENSO_DIR + name
-        head = _retry(lambda: _request(url, "HEAD"))
+        head = _retry(lambda url=url: _request(url, "HEAD"))
         size = int(head.headers["Content-Length"])
 
         def keep(row: list[str]) -> bool:      # a coluna do setor é sempre a primeira nesses arquivos
-            return row[0].startswith(prefix)
+            return row[0].startswith(prefix or "")
 
         _run(name, f"censo_{tema}_{scope}", url, size,
              {"arquivo": name, "tamanho": size, "recorte": scope, "colunas": spec["colunas"]},
@@ -462,14 +470,15 @@ def ingest_municipios(dest: Path, cod_uf: str) -> None:
     (dest / "_manifest" / "municipios.json").write_text(json.dumps({
         "tabelas": {name: {"tabela": spec[0], "periodo": spec[1]} for name, spec in SIDRA_QUERIES.items()},
         "municipios": len(rows), "ausentes_por_coluna": missing,
-        "ingerido_em": datetime.now(timezone.utc).isoformat(timespec="seconds")}, indent=2))
-    print(f"    {len(rows)} municípios -> {out.name} | valores ausentes: { {k: v for k, v in missing.items() if v} or 'nenhum'}", flush=True)
+        "ingerido_em": datetime.now(UTC).isoformat(timespec="seconds")}, indent=2))
+    ausentes = {k: v for k, v in missing.items() if v} or "nenhum"
+    print(f"    {len(rows)} municípios -> {out.name} | valores ausentes: {ausentes}", flush=True)
 
 
 # --------------------------------------------------------------------------- envio ao Volume
 def upload_tree(local: Path, volume_path: str) -> None:
     """Envia a pasta local para um Volume do Unity Catalog (para rodar a ingestão fora do workspace)."""
-    from databricks.sdk import WorkspaceClient   # pip install databricks-sdk
+    from databricks.sdk import WorkspaceClient  # pip install databricks-sdk
 
     client = WorkspaceClient()
     files = sorted(p for p in local.rglob("*") if p.is_file() and not p.name.endswith(".parcial"))
