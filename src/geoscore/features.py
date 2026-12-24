@@ -12,10 +12,17 @@ os testes: é a implementação de referência contra a qual o SQL da gold é co
 
 Nem toda fonte existe em todo landing (o real ainda não tem renda, empregos nem transporte).
 As features sem dado ficam de fora automaticamente: ver `FeatureStore.features`.
+
+Há dois conjuntos de features. As ADOTADAS (`FEATURES`) são as que o modelo em uso recebe. As
+CANDIDATAS (`CANDIDATE_FEATURES`) incluem grupos em avaliação, calculados por fontes extras
+(`geoscore.entorno`) e comparados com as adotadas em `geoscore.estudo`, pela mesma validação e
+pela mesma margem que decide a troca de modelo. Um grupo só passa a adotado se vencer.
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any, Protocol
 
 import numpy as np
 import pandas as pd
@@ -34,21 +41,56 @@ STATIC_FEATURES = ["populacao", "pop_r1", "renda_pc", "renda_r1", "publico_alvo_
 COMPETITION_FEATURES = ["conc_r0", "conc_r1", "conc_r2", "saturacao_r1", "aberturas_24m_r1"]
 MIX_FEATURES = [f"ativos_r1_{k}" for k in config.SECTOR_KEYS]
 CHURN_FEATURES = ["rotatividade_24m_r2", "ativos_total_r1"]
-FEATURES = ["setor_idx"] + STATIC_FEATURES + COMPETITION_FEATURES + MIX_FEATURES + CHURN_FEATURES
+BASE_FEATURES = ["setor_idx"] + STATIC_FEATURES + COMPETITION_FEATURES + MIX_FEATURES + CHURN_FEATURES
+
+# Comércio do ENTORNO: todas as atividades do CNPJ no anel 1, por segmento (gold.hex_segmento_mes).
+# Nenhuma destas usa desfecho de outros negócios; só o que estava aberto no mês anterior.
+ENTORNO_FEATURES = [f"com_r1_{k}" for k in config.SEGMENT_KEYS] + [
+    "com_total_r1", "com_por_mil_hab_r1", "com_diversidade_r1", "com_idade_media_r1",
+    "com_aberturas_24m_r1", "com_rotatividade_24m_r1"]
+# Histórico local de mortalidade: parcela das aberturas vizinhas que encerraram antes de 24 meses,
+# contando só as que já tinham desfecho conhecido no mês de estado (abertas 25 meses antes ou mais).
+HISTORICO_FEATURES = ["hist_falha_24m_com_r1", "hist_falha_24m_setor_r2"]
+# Controle de ÉPOCA: o mês de estado, em índice. Não descreve o local: existe para o modelo atribuir
+# ao calendário o que é do calendário (crises, mutirões de inaptidão da Receita) em vez de empurrar
+# esse efeito para features que crescem com o tempo. Na escoragem é constante: o último mês.
+EPOCA_FEATURES = ["epoca"]
+
+CANDIDATE_GROUPS = {"entorno": ENTORNO_FEATURES, "historico": HISTORICO_FEATURES, "epoca": EPOCA_FEATURES}
+# Grupos candidatos promovidos a adotados. No estudo de 2026-12 (docs/validacao.md, seção 6) nenhum
+# foi recomendado: entorno e histórico ficaram abaixo da margem no AUC espacial, e o controle de
+# época, que passa no espacial, não melhora a previsão para a frente no tempo.
+ADOPTED_GROUPS: tuple[str, ...] = ()
+FEATURES = BASE_FEATURES + [c for g in ADOPTED_GROUPS for c in CANDIDATE_GROUPS[g]]
+CANDIDATE_FEATURES = BASE_FEATURES + ENTORNO_FEATURES + HISTORICO_FEATURES + EPOCA_FEATURES
 
 # Grupos usados para explicar o score na interface.
 # A coluna `ativos_r1_<setor>` do próprio setor é concorrência, não mix: scoring.group_contributions
 # a move de grupo linha a linha.
-FEATURE_GROUPS = {
+FEATURE_GROUPS: dict[str, dict[str, Any]] = {
     "concorrencia": {"label": "Concorrência direta", "features": COMPETITION_FEATURES},
     "populacao": {"label": "População do entorno", "features": ["populacao", "pop_r1"]},
-    "renda": {"label": "Renda do público", "features": ["renda_pc", "renda_r1", "publico_alvo_pct", "pib_pc", "salario_medio"]},
+    "renda": {"label": "Renda do público",
+              "features": ["renda_pc", "renda_r1", "publico_alvo_pct", "pib_pc", "salario_medio"]},
     "empregos": {"label": "Empregos e serviços", "features": ["empregos_r1", "nao_residenciais_r1"]},
     "transporte": {"label": "Acesso a transporte", "features": ["dist_estacao_km"]},
     "perfil": {"label": "Perfil dos moradores", "features": PROFILE_FEATURES},
     "comercio": {"label": "Comércio vizinho", "features": MIX_FEATURES + ["ativos_total_r1"]},
     "rotatividade": {"label": "Rotatividade local", "features": ["rotatividade_24m_r2"]},
+    # Só aparecem na explicação quando o grupo candidato é adotado.
+    "entorno": {"label": "Comércio do entorno (todas as atividades)", "features": ENTORNO_FEATURES},
+    "historico": {"label": "Histórico local de encerramentos", "features": HISTORICO_FEATURES},
 }
+# Grupos de explicação que dependem de uma FONTE do landing (os candidatos dependem de adoção).
+SOURCE_GROUPS = [k for k in FEATURE_GROUPS if k not in CANDIDATE_GROUPS]
+
+
+class ExtraSource(Protocol):
+    """Fonte extra de features: diz quais colunas calcula e as devolve para (mês, hexágono, setor)."""
+
+    features: list[str]
+
+    def columns(self, t: np.ndarray, h: np.ndarray, s: np.ndarray) -> dict[str, np.ndarray]: ...
 
 
 def model_features(frame: pd.DataFrame) -> list[str]:
@@ -96,11 +138,34 @@ def _ring(a: sparse.csr_matrix, x: np.ndarray) -> np.ndarray:
     return np.moveaxis(out, 0, 1)
 
 
-def build_panel(est: pd.DataFrame, hex_ctx: pd.DataFrame) -> Panel:
+def shift(x: np.ndarray, k: int) -> np.ndarray:
+    """`x` atrasado em `k` meses no primeiro eixo: a posição t recebe x[t - k]; os k primeiros são zero."""
+    return np.concatenate([np.zeros_like(x[:k]), x[:-k]], axis=0)
+
+
+def window(cum: np.ndarray, months: int = WINDOW) -> np.ndarray:
+    """Total dos últimos `months` meses a partir de um acumulado no primeiro eixo."""
+    return cum - shift(cum, months)
+
+
+def encerrada(est: pd.DataFrame) -> np.ndarray:
+    """Quem conta como encerrado: a coluna `encerrada`, se existir; senão, situação BAIXADA."""
+    if "encerrada" in est.columns:
+        return est["encerrada"].to_numpy(dtype=bool)
+    return (est["situacao_cadastral"] == "BAIXADA").to_numpy()
+
+
+def build_panel(est: pd.DataFrame, hex_ctx: pd.DataFrame, n_months: int | None = None,
+                perfil: pd.DataFrame | None = None) -> Panel:
+    """Painel montado direto dos eventos, em NumPy: a implementação de referência.
+
+    `n_months` é o número de meses fechados (0 .. n_months-1); o padrão é o da cidade sintética.
+    """
     cells = hex_ctx["h3"].tolist()
     pos = {c: i for i, c in enumerate(cells)}
     s_pos = {k: i for i, k in enumerate(config.SECTOR_KEYS)}
-    n_months = config.month_to_index(config.SNAPSHOT)   # meses fechados: 0 .. n_months-1
+    if n_months is None:
+        n_months = config.month_to_index(config.SNAPSHOT)
 
     h = est["h3"].map(pos).to_numpy()
     s = est["setor"].map(s_pos).to_numpy()
@@ -114,7 +179,7 @@ def build_panel(est: pd.DataFrame, hex_ctx: pd.DataFrame) -> Panel:
     np.add.at(aberturas, (m_open[ok], h[ok], s[ok]), 1.0)
 
     baixas = np.zeros(shape, dtype=np.float32)
-    closed = (est["situacao_cadastral"] == "BAIXADA").to_numpy()
+    closed = encerrada(est)
     m_close = np.maximum(_month_idx(est["data_situacao_cadastral"]), 0)
     ok = closed & (m_close < n_months)
     np.add.at(baixas, (m_close[ok], h[ok], s[ok]), 1.0)
@@ -123,7 +188,7 @@ def build_panel(est: pd.DataFrame, hex_ctx: pd.DataFrame) -> Panel:
     return Panel(
         cells=cells, ativos=cum_open - cum_close, cum_aberturas=cum_open, cum_baixas=cum_close,
         a1=grid.ring_matrix(cells, 1), a2=grid.ring_matrix(cells, 2),
-        static=_static_features(hex_ctx, cells),
+        static=_static_features(hex_ctx, cells, perfil),
     )
 
 
@@ -149,7 +214,8 @@ def perfil_entorno(perfil: pd.DataFrame, cells: list[str], a1) -> pd.DataFrame:
     })
 
 
-def _static_features(hex_ctx: pd.DataFrame, cells: list[str], perfil: pd.DataFrame | None = None) -> pd.DataFrame:
+def _static_features(hex_ctx: pd.DataFrame, cells: list[str],
+                     perfil: pd.DataFrame | None = None) -> pd.DataFrame:
     """Contexto por hexágono e no entorno (anel 1). Colunas sem nenhuma fonte ficam todas NaN."""
     a1 = grid.ring_matrix(cells, 1)
     n = len(cells)
@@ -171,7 +237,9 @@ def _static_features(hex_ctx: pd.DataFrame, cells: list[str], perfil: pd.DataFra
         # (moradores, endereços, empregos) isso é zero; num indicador (renda, distância) vale a mediana.
         return np.where(np.isnan(v), 0.0 if contagem else np.nanmedian(v), v)
 
-    ring = lambda v: np.asarray(a1 @ v).ravel()   # noqa: E731
+    def ring(v: np.ndarray) -> np.ndarray:
+        return np.asarray(a1 @ v).ravel()
+
     pop = np.nan_to_num(col("populacao", contagem=True))
     pop_r1 = ring(pop)
     renda = col("renda_pc")
@@ -199,11 +267,11 @@ def panel_from_gold(gold: pd.DataFrame, hex_ctx: pd.DataFrame, perfil: pd.DataFr
     cells = hex_ctx["h3"].tolist()
     pos = {c: i for i, c in enumerate(cells)}
     s_pos = {k: i for i, k in enumerate(config.SECTOR_KEYS)}
-    m = _month_idx(pd.to_datetime(gold["mes"]))
-    h = gold["h3"].map(pos)
-    s = gold["setor"].map(s_pos)
-    ok = h.notna().to_numpy() & s.notna().to_numpy() & (m >= 0)
-    m, h, s = m[ok], h[ok].to_numpy(dtype=int), s[ok].to_numpy(dtype=int)
+    m_all = _month_idx(pd.to_datetime(gold["mes"]))
+    h_all = gold["h3"].map(pos)
+    s_all = gold["setor"].map(s_pos)
+    ok = h_all.notna().to_numpy() & s_all.notna().to_numpy() & (m_all >= 0)
+    m, h, s = m_all[ok], h_all[ok].to_numpy(dtype=int), s_all[ok].to_numpy(dtype=int)
     shape = (int(m.max()) + 1, len(cells), config.N_SECTORS)
 
     def tensor(column: str) -> np.ndarray:
@@ -220,36 +288,47 @@ def panel_from_gold(gold: pd.DataFrame, hex_ctx: pd.DataFrame, perfil: pd.DataFr
 
 
 class FeatureStore:
-    """Tensores derivados do painel, calculados uma vez e consultados por (mês, hexágono, setor)."""
+    """Tensores derivados do painel, calculados uma vez e consultados por (mês, hexágono, setor).
 
-    def __init__(self, panel: Panel):
+    `fontes` são fontes extras (ver `geoscore.entorno`). O que elas calculam entra em
+    `candidates`; em `features`, só se o grupo estiver em `ADOPTED_GROUPS`.
+    """
+
+    def __init__(self, panel: Panel, fontes: Sequence[ExtraSource] = ()):
         self.panel = panel
+        self.fontes = list(fontes)
         p = panel
+        extras = {c for f in self.fontes for c in f.features}
+
+        def has_source(c: str) -> bool:
+            if c in STATIC_FEATURES:
+                return bool(p.static[c].notna().any())
+            return c in BASE_FEATURES or c in EPOCA_FEATURES or c in extras
+
         # Só entram no modelo as features cuja fonte existe neste landing.
-        self.features = [c for c in FEATURES if c not in STATIC_FEATURES or p.static[c].notna().any()]
+        self.features = [c for c in FEATURES if has_source(c)]
         self.unavailable = [c for c in FEATURES if c not in self.features]
+        self.candidates = [c for c in CANDIDATE_FEATURES if has_source(c)]
         self.conc_r1 = _ring(p.a1, p.ativos)
         self.conc_r2 = _ring(p.a2, p.ativos)
-
-        def window(cum: np.ndarray) -> np.ndarray:
-            prev = np.concatenate([np.zeros_like(cum[:WINDOW]), cum[:-WINDOW]], axis=0)
-            return cum - prev
 
         self.aberturas_24m_r1 = _ring(p.a1, window(p.cum_aberturas))
         # Rotatividade: baixas na janela sobre a base exposta (ativos no início + aberturas no período).
         baixas_w = _ring(p.a2, window(p.cum_baixas).sum(axis=2))
         aberturas_w = _ring(p.a2, window(p.cum_aberturas).sum(axis=2))
-        ativos_ini = _ring(p.a2, np.concatenate(
-            [np.zeros_like(p.ativos[:WINDOW]), p.ativos[:-WINDOW]], axis=0).sum(axis=2))
+        ativos_ini = _ring(p.a2, shift(p.ativos, WINDOW).sum(axis=2))
         base = ativos_ini + aberturas_w
         prior = float(baixas_w.sum() / max(base.sum(), 1.0))
         self.rotatividade_r2 = (baixas_w + 5.0 * prior) / (base + 5.0)   # suavizada onde há poucos dados
 
-    def frame(self, t: np.ndarray, h: np.ndarray, s: np.ndarray) -> pd.DataFrame:
-        """Features do estado ao fim do mês `t`, no hexágono `h`, para o setor `s`."""
+    def frame(self, t: np.ndarray, h: np.ndarray, s: np.ndarray, candidates: bool = False) -> pd.DataFrame:
+        """Features do estado ao fim do mês `t`, no hexágono `h`, para o setor `s`.
+
+        Com `candidates`, traz também as features candidatas ainda não adotadas.
+        """
         p = self.panel
         st = p.static
-        out = {"setor_idx": s.astype(np.int32)}
+        out: dict[str, np.ndarray] = {"setor_idx": s.astype(np.int32)}
         for col in STATIC_FEATURES:
             out[col] = st[col].to_numpy()[h]
         out["conc_r0"] = p.ativos[t, h, s]
@@ -261,10 +340,15 @@ class FeatureStore:
             out[f"ativos_r1_{key}"] = self.conc_r1[t, h, k]
         out["rotatividade_24m_r2"] = self.rotatividade_r2[t, h]
         out["ativos_total_r1"] = self.conc_r1[t, h].sum(axis=1)
-        return pd.DataFrame(out)[self.features]
+        out["epoca"] = np.asarray(t, dtype=np.int32)
+        wanted = self.candidates if candidates else self.features
+        for fonte in self.fontes:
+            if set(fonte.features) & set(wanted):
+                out.update(fonte.columns(t, h, s))
+        return pd.DataFrame(out)[wanted]
 
 
-def training_set_from_gold(treino: pd.DataFrame, store: FeatureStore) -> pd.DataFrame:
+def training_set_from_gold(treino: pd.DataFrame, store: FeatureStore, candidates: bool = False) -> pd.DataFrame:
     """Linhas e rótulos da tabela gold `treino`, com as features lidas do painel no mês de estado."""
     p = store.panel
     pos = {c: i for i, c in enumerate(p.cells)}
@@ -273,7 +357,7 @@ def training_set_from_gold(treino: pd.DataFrame, store: FeatureStore) -> pd.Data
     t = _month_idx(pd.to_datetime(e["mes_estado"]))
     h = e["h3"].map(pos).to_numpy()
     s = e["setor"].map(s_pos).to_numpy()
-    x = store.frame(t, h, s)
+    x = store.frame(t, h, s, candidates)
     x.insert(0, "cnpj", e["cnpj"].to_numpy())
     x.insert(1, "h3", e["h3"].to_numpy())
     x.insert(2, "setor", e["setor"].to_numpy())
@@ -283,16 +367,18 @@ def training_set_from_gold(treino: pd.DataFrame, store: FeatureStore) -> pd.Data
     return x
 
 
-def build_training_set(est: pd.DataFrame, store: FeatureStore) -> pd.DataFrame:
+def build_training_set(est: pd.DataFrame, store: FeatureStore, as_of: str | None = None,
+                       candidates: bool = False) -> pd.DataFrame:
     """Uma linha por estabelecimento com 24 meses de observação completos.
 
-    Rótulo: 1 se não houve baixa registrada antes de 24 meses de atividade.
+    Rótulo: 1 se não houve encerramento registrado antes de 24 meses de atividade.
     Features: estado da cidade ao fim do mês anterior à abertura.
+    `as_of` (AAAA-MM-DD) é a data de corte; o padrão é o da cidade sintética.
     """
     p = store.panel
     pos = {c: i for i, c in enumerate(p.cells)}
     s_pos = {k: i for i, k in enumerate(config.SECTOR_KEYS)}
-    snapshot_day = pd.Timestamp(config.SNAPSHOT + "-01")
+    snapshot_day = pd.Timestamp(as_of or config.SNAPSHOT + "-01")
     opened = est["data_inicio_atividade"]
     eligible = (opened >= pd.Timestamp(config.TRAIN_START + "-01")) & \
                (opened + pd.Timedelta(days=config.HORIZON_DAYS) <= snapshot_day)
@@ -301,20 +387,20 @@ def build_training_set(est: pd.DataFrame, store: FeatureStore) -> pd.DataFrame:
     t = _month_idx(e["data_inicio_atividade"]) - 1
     h = e["h3"].map(pos).to_numpy()
     s = e["setor"].map(s_pos).to_numpy()
-    x = store.frame(t, h, s)
+    x = store.frame(t, h, s, candidates)
 
     lifetime = (e["data_situacao_cadastral"] - e["data_inicio_atividade"]).dt.days
-    closed_early = (e["situacao_cadastral"] == "BAIXADA") & (lifetime < config.HORIZON_DAYS)
+    closed_early = encerrada(e) & (lifetime < config.HORIZON_DAYS).to_numpy()
     x.insert(0, "cnpj", e["cnpj"].to_numpy())
     x.insert(1, "h3", e["h3"].to_numpy())
     x.insert(2, "setor", e["setor"].to_numpy())
     x.insert(3, "mes_estado", t)
     x.insert(4, "hex_idx", h)
-    x["sobreviveu_24m"] = (~closed_early).astype(np.int8).to_numpy()
+    x["sobreviveu_24m"] = (~closed_early).astype(np.int8)
     return x
 
 
-def build_scoring_set(store: FeatureStore) -> pd.DataFrame:
+def build_scoring_set(store: FeatureStore, candidates: bool = False) -> pd.DataFrame:
     """Todo par (hexágono, setor) no último mês fechado: o cenário de um novo entrante hoje."""
     p = store.panel
     n = len(p.cells)
@@ -322,7 +408,7 @@ def build_scoring_set(store: FeatureStore) -> pd.DataFrame:
     h = np.tile(np.arange(n), config.N_SECTORS)
     s = np.repeat(np.arange(config.N_SECTORS), n)
     t = np.full(len(h), t_last)
-    x = store.frame(t, h, s)
+    x = store.frame(t, h, s, candidates)
     x.insert(0, "h3", np.array(p.cells)[h])
     x.insert(1, "setor", np.array(config.SECTOR_KEYS)[s])
     x.insert(2, "mes_estado", t)
@@ -352,13 +438,12 @@ def node_features(store: FeatureStore) -> tuple[np.ndarray, list[str]]:
         "moradores_por_domicilio": ("moradores_por_domicilio", lambda v: v / 3.0),
     }
     static_names = [name for name, (col, _) in candidates.items() if col in store.features]
-    static = np.stack([candidates[name][1](st[candidates[name][0]].to_numpy()) for name in static_names], axis=1)
-    prev_open = np.concatenate([np.zeros_like(p.cum_aberturas[:WINDOW]), p.cum_aberturas[:-WINDOW]], axis=0)
-    prev_close = np.concatenate([np.zeros_like(p.cum_baixas[:WINDOW]), p.cum_baixas[:-WINDOW]], axis=0)
+    static = np.stack([candidates[name][1](st[candidates[name][0]].to_numpy()) for name in static_names],
+                      axis=1)
     dyn = np.concatenate([
         np.log1p(np.maximum(p.ativos, 0)),
-        np.log1p(p.cum_aberturas - prev_open),
-        np.log1p((p.cum_baixas - prev_close).sum(axis=2, keepdims=True)),
+        np.log1p(window(p.cum_aberturas)),
+        np.log1p(window(p.cum_baixas).sum(axis=2, keepdims=True)),
     ], axis=2)
     x = np.concatenate([np.broadcast_to(static, (m,) + static.shape), dyn], axis=2).astype(np.float32)
     names = (static_names + [f"ativos_{k}" for k in config.SECTOR_KEYS]
