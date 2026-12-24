@@ -3,6 +3,7 @@ name = "geoscore"
 version = "0.1.0"
 description = "Mapa de potencial comercial por microrregião: engenharia de dados geoespaciais, gradient boosting e rede de grafos em PyTorch."
 requires-python = ">=3.11"
+license = { text = "MIT" }
 dependencies = [
     "numpy>=1.26",
     "pandas>=2.1",

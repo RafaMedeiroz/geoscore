@@ -245,3 +245,8 @@ databricks/                desenho de produção: não executado
 tests/                     features, modelos, API, ingestão, lakehouse, fontes ausentes
 data/                      landing, lakehouse e extratos (gerados; fora do versionamento)
 ```
+
+## Licença
+
+Código sob a [licença MIT](LICENSE). Os dados vêm da base aberta de CNPJ da Receita Federal e
+do IBGE (CNEFE e Censo 2022) e seguem os termos de cada fonte.
