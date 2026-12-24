@@ -1,0 +1,5 @@
+# Databricks Apps: o app lê os artefatos de serving de um Volume do Unity Catalog.
+command: ["python", "app.py"]
+env:
+  - name: GEOSCORE_VOLUME_PATH
+    value: /Volumes/main/geoscore/serving

@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+# Tudo aqui é reproduzível com `make ingest` + `make real` ou `make demo` (e o landing real contém dados de terceiros)
+app/data_sintetico/
+data/landing_*/
+data/lake_*/
+data/ml_*/
+spark-warehouse/
+metastore_db/
+derby.log

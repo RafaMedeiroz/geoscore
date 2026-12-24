@@ -1,0 +1,90 @@
+# DESENHO DE PRODUÇÃO · Databricks Asset Bundle
+#
+# O GeoScore roda hoje inteiro na máquina local (ver README.md). Este arquivo descreve como o
+# mesmo fluxo seria implantado em um workspace. Nunca foi implantado nem validado pelo CLI.
+bundle:
+  name: geoscore
+
+variables:
+  catalog:
+    description: Catálogo do Unity Catalog onde o schema do projeto será criado
+    default: main
+  schema:
+    default: geoscore
+  ref:
+    description: Mês de referência da Receita (AAAA-MM) ou "latest"
+    default: latest
+
+targets:
+  dev:
+    mode: development
+    default: true
+  prod:
+    mode: production
+
+resources:
+  schemas:
+    geoscore:
+      catalog_name: ${var.catalog}
+      name: ${var.schema}
+
+  volumes:
+    landing:
+      catalog_name: ${var.catalog}
+      schema_name: ${resources.schemas.geoscore.name}
+      name: landing
+      volume_type: MANAGED
+    serving:
+      catalog_name: ${var.catalog}
+      schema_name: ${resources.schemas.geoscore.name}
+      name: serving
+      volume_type: MANAGED
+
+  pipelines:
+    geoscore_medallion:
+      name: geoscore-medallion
+      catalog: ${var.catalog}
+      schema: ${resources.schemas.geoscore.name}
+      serverless: true
+      libraries:
+        - file: { path: databricks/pipelines/bronze.py }
+        - file: { path: databricks/pipelines/silver.py }
+        - file: { path: databricks/pipelines/gold.py }
+      environment:
+        dependencies:
+          - --editable ${workspace.file_path}     # instala o pacote geoscore (transforms.py)
+      configuration:
+        geoscore.landing_path: /Volumes/${var.catalog}/${resources.schemas.geoscore.name}/landing
+        geoscore.h3_res: "8"
+        geoscore.municipio_tom: "7107"
+        geoscore.municipio_ibge: "3550308"
+        geoscore.history_start: "2000-01-01"
+        geoscore.train_start: "2012-01-01"
+
+  jobs:
+    geoscore_mensal:
+      name: geoscore-mensal
+      schedule:
+        quartz_cron_expression: "0 0 6 16 * ?"     # a Receita tem publicado por volta do dia 13
+        timezone_id: America/Sao_Paulo
+        pause_status: PAUSED
+      tasks:
+        - task_key: ingestao
+          environment_key: padrao
+          spark_python_task:
+            python_file: src/geoscore/ingest.py
+            parameters: ["--dest", "/Volumes/${var.catalog}/${resources.schemas.geoscore.name}/landing", "--ref", "${var.ref}"]
+        - task_key: medallion
+          depends_on: [{ task_key: ingestao }]
+          pipeline_task:
+            pipeline_id: ${resources.pipelines.geoscore_medallion.id}
+      environments:
+        - environment_key: padrao
+          spec:
+            environment_version: "2"
+
+  apps:
+    geoscore_app:
+      name: geoscore
+      description: Mapa de potencial comercial por microrregião
+      source_code_path: ./app
