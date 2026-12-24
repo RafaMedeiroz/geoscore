@@ -72,8 +72,9 @@ def stratified_auc(y: np.ndarray, p: np.ndarray, strata: np.ndarray) -> float:
     """AUC DENTRO de cada estrato, ponderado pelo número de pares (positivo, negativo).
 
     Com estrato = setor × ano de abertura, só conta acertar a ordem entre negócios do mesmo
-    setor abertos no mesmo ano. É a leitura mais limpa do sinal de LOCAL: saber que 2020 foi
-    um ano ruim, ou que farmácia dura mais que restaurante, não rende nada aqui.
+    setor abertos no mesmo ano: saber que 2020 foi um ano ruim, ou que farmácia dura mais que
+    restaurante, não rende nada aqui. Não é uma medida pura do LOCAL: o mês dentro do ano
+    ainda conta, e uma referência que só conhece o calendário fica um pouco acima de 0,5.
     """
     y, p = np.asarray(y), np.asarray(p)
     num = den = 0.0

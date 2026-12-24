@@ -304,7 +304,7 @@ def test_cenarios_de_tratamento_da_situacao_inapta(projeto):
         estudo.scenario_est(est, "outro")
 
 
-def test_estudo_de_validacao_de_ponta_a_ponta(rapido, tmp_path):
+def test_estudo_de_validacao_de_ponta_a_ponta(rapido, tmp_path, monkeypatch):
     copia, md_path = tmp_path / "validacao.json", tmp_path / "docs" / "validacao.md"
     metricas = rapido["P"]["ml"] / "metricas.json"
     metricas.write_text('{"sentinela": true}')
@@ -362,6 +362,41 @@ def test_estudo_de_validacao_de_ponta_a_ponta(rapido, tmp_path):
     assert "tabela velha" not in novo and relatorio.update_readme(novo, r) == novo
     with pytest.raises(KeyError):
         relatorio.update_readme("<!-- validacao:inexistente -->x<!-- /validacao:inexistente -->", r)
+
+    # cada etapa ficou gravada, com as previsões fora da amostra alinhadas às linhas de treino
+    ml = rapido["P"]["ml"]
+    assert r["etapas"] == ["espacial", "referencias", "temporal", "bootstrap", "sensibilidade", "candidatas"]
+    assert r["bootstrap_reamostragens"] == 20
+    pred = pd.read_parquet(ml / "validacao_previsoes.parquet")
+    assert len(pred) == r["n_treino"] and {"cnpj", "fold", "esp_gbdt", "esp_setor", "tmp_gbdt"} <= set(pred.columns)
+    assert pred["esp_gbdt"].notna().all() and pred["tmp_gbdt"].notna().sum() == sum(
+        v["teste"] for v in r["temporal"]["anos"].values())
+
+    # execução interrompida no meio das candidatas: --retomar refaz só o que falta
+    parcial = json.loads((ml / "validacao_parcial.json").read_text())
+    parcial["etapas"].remove("candidatas")
+    del parcial["candidatas"]["todas"]
+    (ml / "validacao_parcial.json").write_text(json.dumps(parcial))
+
+    def proibido(*args, **kwargs):
+        raise AssertionError("etapa já concluída não deveria rodar de novo")
+
+    refeitos = []
+    original = estudo._candidate
+    monkeypatch.setattr(estudo, "_candidate", lambda nome, *a, **k: refeitos.append(nome) or original(nome, *a, **k))
+    monkeypatch.setattr(pipeline, "spatial_cv", proibido)
+    monkeypatch.setattr(evaluate, "single_feature_baselines", proibido)
+    monkeypatch.setattr(estudo, "label_sensitivity", proibido)
+    r2 = estudo.run("real", with_gnn=False, bootstrap=20, resume=True)
+    assert refeitos == ["todas"] and r2["etapas"] == r["etapas"]
+    assert r2["espacial"] == r["espacial"] and r2["uma_variavel"] == r["uma_variavel"]
+    assert r2["candidatas"]["todas"]["espacial"]["auc"] == pytest.approx(r["candidatas"]["todas"]["espacial"]["auc"])
+    assert r2["candidatas"]["entorno"] == r["candidatas"]["entorno"]
+
+    # parcial de outros dados não é reaproveitado
+    parcial["n_treino"] += 1
+    (ml / "validacao_parcial.json").write_text(json.dumps(parcial))
+    assert not estudo.Progress(ml, {"n_treino": r["n_treino"]}, r["n_treino"], resume=True).has("espacial")
 
 
 def test_numeros_do_relatorio_em_portugues():

@@ -23,7 +23,8 @@ CANDIDATAS = {"entorno": "Comércio do entorno", "historico": "Histórico local 
               "epoca": "Controle de época", "local": "Entorno + histórico", "todas": "Todas as candidatas"}
 BOOTSTRAP = {"gbdt_menos_setor": "Gradient boosting − taxa do setor (espacial)",
              "gnn_menos_gbdt": "Rede de grafos − gradient boosting (espacial)",
-             "temporal_gbdt_menos_setor": "Gradient boosting − taxa do setor (temporal)"}
+             "temporal_gbdt_menos_setor": "Gradient boosting − taxa do setor (temporal)",
+             "temporal_gnn_menos_gbdt": "Rede de grafos − gradient boosting (temporal)"}
 
 
 def n(v: float | None, nd: int = 3) -> str:
@@ -149,8 +150,10 @@ def render(r: dict) -> str:
         f"A margem para adotar um desafiante é {n(r['margem_de_troca'])} de AUC.",
         "## 1. Validação espacial e referências simples",
         "Cinco folds de blocos H3 inteiros. AUC e precisão média são a média dos folds; `± dp` é o desvio-padrão "
-        "entre eles. O AUC dentro de setor e ano só compara negócios do mesmo setor abertos no mesmo ano: é o "
-        "sinal do local sem a ajuda da época.",
+        "entre eles. O AUC dentro de setor e ano só compara negócios do mesmo setor abertos no mesmo ano, no "
+        "mesmo fold: tira da conta o efeito do ano, mas não o do mês dentro do ano, e por isso a referência de "
+        "setor + mês de abertura, que não sabe nada do endereço, fica acima de 0,5 nessa coluna. O sinal do "
+        "local é o que o modelo faz além dela.",
         spatial_table(r),
         "## 2. O mesmo modelo em três desenhos de validação",
         "AUC médio ± desvio-padrão entre folds (ou entre anos).",
@@ -160,7 +163,7 @@ def render(r: dict) -> str:
         "janeiro daquele ano.",
         years_table(r),
         "## 3. Incerteza das diferenças",
-        f"Bootstrap com {next(iter(r['bootstrap'].values()))['reamostragens']} reamostragens de blocos espaciais "
+        f"Bootstrap com {r['bootstrap_reamostragens']} reamostragens de blocos espaciais "
         "inteiros dentro de cada fold (na temporal, de meses de abertura dentro de cada ano).",
         bootstrap_table(r),
         "## 4. O que cada variável explica sozinha",
