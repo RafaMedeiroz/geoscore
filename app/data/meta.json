@@ -44,12 +44,8 @@
         "valor": "11.115.788"
       },
       {
-        "label": "Regra situacao_conhecida (descarta)",
-        "valor": "1.097"
-      },
-      {
-        "label": "Regra encerramento_depois_da_abertura (avisa)",
-        "valor": "1"
+        "label": "Regra geocodificado_pelo_cep (avisa)",
+        "valor": "359.085"
       }
     ],
     "fontes_ausentes": [
@@ -209,21 +205,39 @@
     "taxa_sobrevivencia": 78.5,
     "gbdt": {
       "auc": 0.6151,
+      "auc_dp": 0.0092,
+      "auc_min": 0.6018,
+      "auc_max": 0.6266,
       "pr_auc": 0.8498,
+      "pr_auc_fechamento": 0.2896,
       "brier": 0.1637,
-      "logloss": 0.5053
+      "logloss": 0.5053,
+      "ece": 0.0048,
+      "auc_setor_ano": 0.5348
     },
     "gnn": {
       "auc": 0.6173,
+      "auc_dp": 0.0132,
+      "auc_min": 0.6015,
+      "auc_max": 0.6337,
       "pr_auc": 0.8507,
+      "pr_auc_fechamento": 0.2907,
       "brier": 0.1638,
-      "logloss": 0.5055
+      "logloss": 0.5055,
+      "ece": 0.0037,
+      "auc_setor_ano": 0.5389
     },
     "setor": {
       "auc": 0.5498,
+      "auc_dp": 0.015,
+      "auc_min": 0.5295,
+      "auc_max": 0.5684,
       "pr_auc": 0.8112,
+      "pr_auc_fechamento": 0.233,
       "brier": 0.1673,
-      "logloss": 0.516
+      "logloss": 0.516,
+      "ece": 0.0102,
+      "auc_setor_ano": 0.5
     },
     "gbdt_auc_por_fold": [
       0.6117,
@@ -273,12 +287,34 @@
       }
     },
     "gbdt_cv_aleatoria_auc": 0.629,
-    "teto_auc": null
+    "teto_auc": null,
+    "validacao": {
+      "auc_espacial": 0.6151,
+      "auc_espacial_dp": 0.0092,
+      "auc_dentro_de_setor_e_ano": 0.5348,
+      "pr_auc_fechamento": 0.2896,
+      "taxa_fechamento": 0.2146,
+      "ece": 0.0048,
+      "auc_temporal": 0.5395,
+      "auc_temporal_dp": 0.0252,
+      "auc_temporal_setor": 0.5286,
+      "anos_de_teste": [
+        2017,
+        2018,
+        2019,
+        2020,
+        2021,
+        2022,
+        2023,
+        2024
+      ],
+      "auc_espaco_tempo": 0.5427
+    }
   },
   "medianas": {
     "renda_r1": null,
     "pop_r1": 52990,
     "empregos_r1": null
   },
-  "gerado_em": "2026-12-24T15:31:30+00:00"
+  "gerado_em": "2026-12-24T19:48:11+00:00"
 }
