@@ -105,7 +105,9 @@ def fit(node_x: np.ndarray, adj: torch.Tensor, t, h, s, y, val_mask: np.ndarray,
     net = HexSAGE(x.shape[-1], int(s.max()) + 1, hidden=hidden)
     opt = torch.optim.Adam(net.parameters(), lr=lr, weight_decay=weight_decay)
     loss_fn = nn.BCEWithLogitsLoss()
-    best, best_state, bad, history = float("inf"), None, 0, []
+    best, bad = float("inf"), 0
+    best_state: dict[str, torch.Tensor] | None = None
+    history: list[dict] = []
 
     for epoch in range(epochs):
         net.train()
@@ -129,5 +131,6 @@ def fit(node_x: np.ndarray, adj: torch.Tensor, t, h, s, y, val_mask: np.ndarray,
             if bad >= patience:
                 break
 
+    assert best_state is not None      # a primeira época sempre melhora sobre o infinito
     net.load_state_dict(best_state)
     return GNNModel(net=net, mean=mean, std=std, t0=t0, history=history)
