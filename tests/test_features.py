@@ -1,6 +1,5 @@
 """As features precisam ser point-in-time: nenhuma linha de treino pode enxergar o futuro."""
 import h3
-import numpy as np
 import pandas as pd
 import pytest
 

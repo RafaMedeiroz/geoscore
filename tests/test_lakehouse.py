@@ -13,11 +13,11 @@ import pytest
 pytest.importorskip("pyspark")
 pytest.importorskip("delta")
 
-from geoscore import config, features, synth  # noqa: E402
-from geoscore.lakehouse import run as lake_run  # noqa: E402
-from geoscore.lakehouse import scd2  # noqa: E402
-from geoscore.lakehouse import transforms as T  # noqa: E402
-from geoscore.lakehouse.session import local_spark  # noqa: E402
+from geoscore import config, features, synth
+from geoscore.lakehouse import run as lake_run
+from geoscore.lakehouse import scd2
+from geoscore.lakehouse import transforms as T
+from geoscore.lakehouse.session import local_spark
 
 CENTER = h3.latlng_to_cell(-23.5614, -46.6559, 8)
 NEIGHBOR = sorted(h3.grid_ring(CENTER, 1))[0]
@@ -200,7 +200,8 @@ def test_scd2_abre_versao_so_quando_algo_muda(spark, tmp_path):
         scd2.apply_snapshot(spark, path, snap("2026-10", [("A", 2, "01000000")]), "2026-10", "cnpj", ["situacao_codigo"])
 
 
-def _mini_landing(root, refs):
+def _mini_landing(root, refs, cnaes=None):
+    """Landing mínimo. `cnaes` troca o CNAE de alguns estabelecimentos (chave: cnpj_basico)."""
     lat, lon = h3.cell_to_latlng(CENTER)
     cnefe = pd.DataFrame({c: "" for c in synth.CNEFE_HEADER}, index=range(4))
     cnefe["COD_MUNICIPIO"], cnefe["COD_SETOR"], cnefe["CEP"] = "3550308", "355030800000001P", "00100000"
@@ -212,7 +213,8 @@ def _mini_landing(root, refs):
     for ref, rows in refs.items():
         df = pd.DataFrame({c: "" for c in synth.ESTAB_HEADER}, index=range(len(rows)))
         df["cnpj_basico"] = [r[0] for r in rows]
-        df["cnpj_ordem"], df["cnpj_dv"], df["municipio"], df["cnae_fiscal_principal"] = "0001", "00", "7107", "4771701"
+        df["cnpj_ordem"], df["cnpj_dv"], df["municipio"] = "0001", "00", "7107"
+        df["cnae_fiscal_principal"] = [(cnaes or {}).get(r[0], "4771701") for r in rows]
         df["situacao_cadastral"] = [r[1] for r in rows]
         df["data_inicio_atividade"] = [r[2] for r in rows]
         df["data_situacao_cadastral"] = [r[3] for r in rows]
@@ -229,6 +231,8 @@ def test_execucao_incremental_e_idempotente(spark, tmp_path):
     assert r1["referencias_novas"] == ["2026-09"] and r1["modo"] == "real"
     assert r1["silver"]["geocodificacao"] == {"exato": 2, "centroide_cep": 1}
     assert r1["silver"]["populacao"] == 900 and r1["gold"]["ultimo_mes"] == "2026-08-01"
+    # só há estabelecimentos dos setores do estudo: as tabelas do comércio do entorno não são criadas
+    assert r1["silver"]["comercio_geral"] is None and "segmento_linhas" not in r1["gold"]
     lake = lake_run.Lake(spark, lake_dir)
     n_bronze, n_scd2 = lake.read("bronze", "cnpj_estabelecimentos").count(), lake.read("silver", "estabelecimentos_scd2").count()
 
@@ -318,3 +322,86 @@ def test_hexagono_herda_a_renda_do_municipio_e_painel_ignora_vazios(spark):
     assert cells(0) == {CENTER, far} and cells(300) == {CENTER}
     spark.createDataFrame(est.assign(h3=far)).createOrReplaceTempView("m_est")
     assert cells(300) == {CENTER, far}
+
+
+# ------------------------------------------------------------------ comércio do entorno
+def test_segmentos_em_sincronia_com_a_config():
+    # a regra CNAE -> segmento mora em transforms.py; a ordem dos tensores, em config.py
+    assert T.SEGMENTO_KEYS == config.SEGMENT_KEYS
+    prefixos = [p for ps in T.SEGMENTOS.values() for p in ps]
+    assert len(prefixos) == len(set(prefixos))
+
+
+def test_comercio_geral_classifica_qualquer_cnae_e_localiza_pelo_cep(spark):
+    lat, lon = h3.cell_to_latlng(CENTER)
+    cnefe = spark.createDataFrame(pd.DataFrame([
+        {"COD_MUNICIPIO": "3550308", "CEP": "01310100", "NUM_ENDERECO": "100", "LATITUDE": str(lat),
+         "LONGITUDE": str(lon), "NV_GEO_COORD": "1"}]))
+    bronze = _bronze_estab(spark, [
+        {"cnpj_basico": "00000001", "cnae_fiscal_principal": "4711302"},     # supermercado: grupo 471
+        {"cnpj_basico": "00000002", "cnae_fiscal_principal": "4781400"},     # vestuário: resto da divisão 47
+        {"cnpj_basico": "00000003", "cnae_fiscal_principal": "5611201", "situacao_cadastral": "08",
+         "data_situacao_cadastral": "20210315"},                             # restaurante baixado
+        {"cnpj_basico": "00000004", "cnae_fiscal_principal": "9602501", "situacao_cadastral": "04"},   # inapto
+        {"cnpj_basico": "00000005", "cnae_fiscal_principal": "6201501", "cep": "09999999"},   # CEP fora do CNEFE
+        {"cnpj_basico": "00000006", "cnae_fiscal_principal": "0111301"},     # agricultura: nenhum prefixo
+        {"cnpj_basico": "00000007", "cnae_fiscal_principal": "4771701", "situacao_cadastral": "01"},   # nula
+        {"cnpj_basico": "00000008", "cnae_fiscal_principal": "4771701", "municipio": "6001"},
+    ])
+    got = T.comercio_geral(bronze, T.cep_centroide(cnefe, "3550308"), 8, "7107").toPandas()
+    got = got.set_index(got["cnpj"].str[:8]).sort_index()
+
+    assert list(got.index) == [f"0000000{i}" for i in range(1, 7)]       # nula e outro município ficam fora
+    assert got["segmento"].tolist() == ["varejo_alimentar", "varejo_outros", "alimentacao", "beleza_pessoais",
+                                        "escritorios", "outros"]
+    assert got["setor"].tolist()[2] == "restaurante" and got["setor"].isna().sum() == 5
+    assert got["encerrada"].tolist() == [False, False, True, True, False, False]
+    assert got["h3"].tolist()[:4] == [CENTER] * 4 and pd.isna(got.loc["00000005", "h3"])
+
+
+def test_eventos_por_segmento_sao_esparsos_e_guardam_idade_e_desfecho(spark):
+    rows = [   # cnpj, segmento, abertura, encerrada, data da situação
+        ("antigo", "saude", "1995-07-10", False, "2005-11-03"),          # anterior ao histórico, ativo
+        ("durou", "saude", "2015-03-10", True, "2019-06-20"),            # encerrou depois de 24 meses
+        ("breve", "saude", "2015-03-25", True, "2016-01-05"),            # encerrou antes de 24 meses
+        ("outro", "educacao", "2015-03-02", False, "2015-03-02"),
+        ("futuro", "saude", "2021-02-01", False, "2021-02-01"),          # depois da data de corte
+        ("sem_h3", "saude", "2015-03-10", False, "2015-03-10"),
+    ]
+    df = pd.DataFrame(rows, columns=["cnpj", "segmento", "data_inicio_atividade", "encerrada",
+                                     "data_situacao_cadastral"])
+    for c in ("data_inicio_atividade", "data_situacao_cadastral"):
+        df[c] = pd.to_datetime(df[c]).dt.date
+    df["h3"] = [CENTER] * 5 + [None]
+    spark.createDataFrame(df).createOrReplaceTempView("c_geral")
+    got = spark.sql(T.hex_segmento_mes_sql("c_geral", "2000-01-01", "DATE'2021-01-01'")).toPandas()
+    got["mes"] = pd.to_datetime(got["mes"]).dt.strftime("%Y-%m")
+    by = got.set_index(["segmento", "mes"]).sort_index()
+
+    assert len(got) == 5 and set(got["h3"]) == {CENTER}                  # só os meses com evento; sem h3 fica fora
+    # quem abriu antes do histórico cai no primeiro mês, mas guarda o mês real de nascimento (54 meses antes)
+    assert by.loc[("saude", "2000-01"), ["aberturas", "nascimento_aberturas"]].tolist() == [1, -54]
+    marco = by.loc[("saude", "2015-03")]
+    assert marco["aberturas"] == 2 and marco["nascimento_aberturas"] == 2 * 182
+    assert marco["aberturas_falharam_24m"] == 1                          # só "breve"; o desfecho fica no mês da abertura
+    assert by.loc[("saude", "2016-01"), ["baixas", "nascimento_baixas"]].tolist() == [1, 182]
+    assert by.loc[("saude", "2019-06"), "baixas"] == 1 and by.loc[("educacao", "2015-03"), "aberturas"] == 1
+    assert ("saude", "2021-02") not in by.index
+
+
+def test_comercio_do_entorno_so_e_gravado_quando_ha_outras_atividades(spark, tmp_path):
+    landing, lake_dir = tmp_path / "landing", tmp_path / "lake"
+    rows = [("00000001", "02", "20150110", "20150110", "10"), ("00000002", "08", "20160301", "20170105", "10"),
+            ("00000003", "02", "20170505", "20170505", "999"), ("00000004", "02", "20180101", "20180101", "10")]
+    _mini_landing(landing, {"2026-09": rows}, cnaes={"00000002": "4781400", "00000003": "8630503"})
+    r = lake_run.run(landing, lake_dir, spark=spark)
+
+    assert r["silver"]["por_setor"] == {"farmacia": 2}                   # o painel dos setores não muda
+    assert r["silver"]["comercio_geral"] == {"referencia": "2026-09", "estabelecimentos": 4, "geocodificados": 4,
+                                             "dos_setores_do_estudo": 2, "segmentos": 2}
+    lake = lake_run.Lake(spark, lake_dir)
+    eventos = lake.read("gold", "hex_segmento_mes").toPandas()
+    assert r["gold"]["segmento_linhas"] == len(eventos) == 5             # 4 aberturas e 1 encerramento, meses distintos
+    assert eventos["aberturas"].sum() == 4 and eventos["baixas"].sum() == 1
+    assert eventos.groupby("segmento")["aberturas"].sum().to_dict() == {"saude": 1, "varejo_outros": 3}
+    assert eventos["aberturas_falharam_24m"].sum() == 1                  # o 2 encerrou 10 meses depois de abrir

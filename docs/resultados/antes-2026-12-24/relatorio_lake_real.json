@@ -1,0 +1,121 @@
+{
+  "modo": "real",
+  "landing": "data/landing_real",
+  "referencias": [
+    "2026-12"
+  ],
+  "referencias_novas": [
+    "2026-12"
+  ],
+  "perfil": "demo",
+  "data_de_corte": "2026-12-01",
+  "contexto_extra": false,
+  "contexto_municipio": false,
+  "perfil_censitario": true,
+  "silver": {
+    "scd2": [
+      {
+        "referencia": "2026-12",
+        "novos": 385117,
+        "alterados": 0
+      }
+    ],
+    "geocodificacao": {
+      "centroide_cep": 127109,
+      "nao_geocodificado": 12886,
+      "exato": 245122
+    },
+    "por_setor": {
+      "minimercado": 64609,
+      "cafe_lanchonete": 168194,
+      "restaurante": 104973,
+      "pet_shop": 17605,
+      "farmacia": 17124,
+      "academia": 12612
+    },
+    "hexagonos": 1899,
+    "populacao": 11115788,
+    "pares_setor_hex_sem_censo": 2275
+  },
+  "gold": {
+    "painel_linhas": 3724836,
+    "primeiro_mes": "2000-01-01",
+    "ultimo_mes": "2026-11-01",
+    "treino_linhas": 167854,
+    "sobrevivencia_24m": 0.7853670451702074
+  },
+  "qualidade": [
+    {
+      "tabela": "silver.estabelecimentos_scd2",
+      "regra": "cnpj_valido",
+      "condicao": "length(cnpj) = 14",
+      "violacoes": 0,
+      "acao": "descarta"
+    },
+    {
+      "tabela": "silver.estabelecimentos_scd2",
+      "regra": "data_inicio_valida",
+      "condicao": "data_inicio_atividade IS NOT NULL",
+      "violacoes": 0,
+      "acao": "descarta"
+    },
+    {
+      "tabela": "silver.estabelecimentos_scd2",
+      "regra": "situacao_conhecida",
+      "condicao": "situacao_cadastral IS NOT NULL AND situacao_codigo <> 1",
+      "violacoes": 1097,
+      "acao": "descarta"
+    },
+    {
+      "tabela": "silver.estabelecimentos_scd2",
+      "regra": "cep_com_8_digitos",
+      "condicao": "length(cep) = 8",
+      "violacoes": 0,
+      "acao": "avisa"
+    },
+    {
+      "tabela": "silver.estabelecimentos_scd2",
+      "regra": "encerramento_depois_da_abertura",
+      "condicao": "NOT encerrada OR data_situacao_cadastral >= data_inicio_atividade",
+      "violacoes": 1,
+      "acao": "avisa"
+    },
+    {
+      "tabela": "silver.estabelecimentos",
+      "regra": "geocodificado",
+      "condicao": "h3 IS NOT NULL",
+      "violacoes": 12886,
+      "acao": "descarta"
+    },
+    {
+      "tabela": "silver.hex_contexto",
+      "regra": "populacao_nao_negativa",
+      "condicao": "populacao >= 0",
+      "violacoes": 0,
+      "acao": "avisa"
+    },
+    {
+      "tabela": "gold.hex_setor_mes",
+      "regra": "ativos_nao_negativos",
+      "condicao": "conc_r0 >= 0",
+      "violacoes": 0,
+      "acao": "avisa"
+    },
+    {
+      "tabela": "gold.treino",
+      "regra": "rotulo_binario",
+      "condicao": "sobreviveu_24m IN (0, 1)",
+      "violacoes": 0,
+      "acao": "avisa"
+    },
+    {
+      "tabela": "gold.treino",
+      "regra": "um_cnpj_por_linha",
+      "condicao": "count(*) = count(DISTINCT cnpj)",
+      "violacoes": 0,
+      "acao": "avisa"
+    }
+  ],
+  "segundos": 147.1,
+  "executado_em": "2026-12-24T15:13:48+00:00"
+}

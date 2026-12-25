@@ -9,7 +9,7 @@ As três funções de H3 usadas no SQL (`h3_longlatash3string`, `h3_toparent`,
 `h3_kringdistances`) têm o nome e a assinatura das nativas do Databricks. No Spark local elas
 são registradas como UDFs em `geoscore.lakehouse.session`.
 """
-from pyspark.sql import DataFrame
+from pyspark.sql import Column, DataFrame
 from pyspark.sql import functions as F
 from pyspark.sql.types import StringType, StructField, StructType
 
@@ -43,6 +43,27 @@ SITUACAO = {1: "NULA", 2: "ATIVA", 3: "SUSPENSA", 4: "INAPTA", 8: "BAIXADA"}
 # sobrevivência otimista demais. A data do encerramento é a data da situação cadastral.
 SITUACOES_ENCERRADAS = (4, 8)
 
+# Segmentos do comércio do ENTORNO, pelo prefixo do CNAE (grupo de 3 dígitos antes da divisão de 2).
+# Servem para descrever o que existe em volta de um ponto além dos setores do estudo: o que não
+# casa com nenhum prefixo vira "outros".
+SEGMENTOS = {
+    "varejo_alimentar": ["471", "472"],
+    "varejo_outros": ["47"],
+    "atacado_veiculos": ["45", "46"],
+    "alimentacao": ["56"],
+    "saude": ["86", "87", "88"],
+    "educacao": ["85"],
+    "beleza_pessoais": ["96"],
+    "lazer_esporte": ["90", "91", "92", "93"],
+    "escritorios": ["62", "63", "64", "65", "66", "68", "69", "70", "71", "72", "73", "74", "75", "77", "78",
+                    "79", "80", "81", "82"],
+    "industria": [str(d) for d in range(10, 34)],
+    "construcao": ["41", "42", "43"],
+    "transporte": ["49", "50", "51", "52", "53"],
+}
+SEGMENTO_OUTROS = "outros"
+SEGMENTO_KEYS = [*SEGMENTOS, SEGMENTO_OUTROS]
+
 
 def with_ingest_metadata(df: DataFrame) -> DataFrame:
     """Arquivo de origem e mês de referência (lido da pasta `ref=AAAA-MM`)."""
@@ -58,6 +79,19 @@ def default_rules() -> list[dict]:
     return [{"key": key, "cnae": cnae} for cnae, key in SETORES.items()]
 
 
+def _recorte(municipio_tom: str | None, uf: str | None) -> Column:
+    """Filtro geográfico: o município (código da Receita) ou, sem ele, a UF."""
+    return F.col("municipio").isin(municipio_tom) if municipio_tom else F.col("uf").isin(uf)
+
+
+def _setor(rules: list[dict]) -> Column:
+    """Setor do estudo pelo CNAE principal; nulo para os demais."""
+    setor = F.lit(None).cast("string")
+    for rule in reversed(rules):
+        setor = F.when(F.col("cnae_fiscal_principal") == rule["cnae"], F.lit(rule["key"])).otherwise(setor)
+    return setor
+
+
 def clean_estabelecimentos(bronze: DataFrame, municipio_tom: str | None = None, rules: list[dict] | None = None,
                            uf: str | None = None) -> DataFrame:
     """Tipagem e normalização dos estabelecimentos dos setores do estudo.
@@ -68,12 +102,8 @@ def clean_estabelecimentos(bronze: DataFrame, municipio_tom: str | None = None, 
     rules = rules or default_rules()
     _map = lambda d: F.create_map(*[F.lit(x) for kv in d.items() for x in kv])   # noqa: E731
     codigo = F.col("situacao_cadastral").cast("int")
-    setor = F.lit(None).cast("string")
-    for rule in reversed(rules):
-        setor = F.when(F.col("cnae_fiscal_principal") == rule["cnae"], F.lit(rule["key"])).otherwise(setor)
-    local = (F.col("municipio") == municipio_tom) if municipio_tom else (F.col("uf") == uf)
     return (
-        bronze.where(local).withColumn("setor", setor).where(F.col("setor").isNotNull())
+        bronze.where(_recorte(municipio_tom, uf)).withColumn("setor", _setor(rules)).where(F.col("setor").isNotNull())
         .select(
             F.concat("cnpj_basico", "cnpj_ordem", "cnpj_dv").alias("cnpj"),
             "cnae_fiscal_principal",
@@ -156,8 +186,52 @@ def geocode_estabelecimentos(atual: DataFrame, pontos: DataFrame, centroides: Da
         "e.cnpj", "e.cnae_fiscal_principal", "e.setor", "e.data_inicio_atividade",
         "e.situacao_codigo", "e.situacao_cadastral", "e.data_situacao_cadastral", "e.encerrada",
         F.coalesce(*lat).alias("lat"), F.coalesce(*lon).alias("lon"),
-        F.expr(f"h3_longlatash3string(coalesce({', '.join(lon)}), coalesce({', '.join(lat)}), {h3_res})").alias("h3"),
+        F.expr(f"h3_longlatash3string(coalesce({', '.join(lon)}), coalesce({', '.join(lat)}), {h3_res})")
+         .alias("h3"),
         qualidade.otherwise("nao_geocodificado").alias("geocode_qualidade"),
+    )
+
+
+def comercio_geral(bronze: DataFrame, centroides: DataFrame, h3_res: int, municipio_tom: str | None = None,
+                   rules: list[dict] | None = None, uf: str | None = None) -> DataFrame:
+    """Todo estabelecimento do recorte, de QUALQUER atividade, com segmento e hexágono.
+
+    É a fonte das features de entorno (composição, densidade, idade e rotatividade do comércio
+    vizinho). Duas simplificações em relação a `silver.estabelecimentos`, as duas de propósito:
+
+    - a localização é o centroide do CEP, sem tentar o número. Na capital um CEP é um trecho de
+      rua, e essas features são somas no entorno (anel 1, cerca de 5 km²), onde alguns metros
+      não mudam o resultado. Em troca, o H3 é calculado uma vez por CEP e não por estabelecimento;
+    - sai do retrato mais recente da bronze, sem histórico SCD2: abertura e encerramento já
+      trazem a data, e é com elas que o painel mensal é reconstruído.
+
+    `setor` vem preenchido quando o CNAE é um dos setores do estudo, e nulo nos demais.
+    """
+    rules = rules or default_rules()
+    codigo = F.col("situacao_cadastral").cast("int")
+    prefixo = lambda n: F.substring("cnae_fiscal_principal", 1, n)   # noqa: E731
+    segmento = F.lit(SEGMENTO_OUTROS)
+    for digitos in (2, 3):          # o grupo de 3 dígitos prevalece sobre a divisão de 2
+        for key, prefixos in SEGMENTOS.items():
+            alvo = [p for p in prefixos if len(p) == digitos]
+            if alvo:
+                segmento = F.when(prefixo(digitos).isin(*alvo), F.lit(key)).otherwise(segmento)
+    cep = centroides.select(
+        F.col("cep").alias("_cep"),
+        F.expr(f"h3_longlatash3string(lon, lat, {h3_res})").alias("h3"))
+    return (
+        bronze.where(_recorte(municipio_tom, uf)).where(codigo.isin(2, 3, 4, 8))
+        .select(
+            F.concat("cnpj_basico", "cnpj_ordem", "cnpj_dv").alias("cnpj"),
+            segmento.alias("segmento"),
+            _setor(rules).alias("setor"),
+            F.to_date("data_inicio_atividade", "yyyyMMdd").alias("data_inicio_atividade"),
+            codigo.isin(*SITUACOES_ENCERRADAS).alias("encerrada"),
+            F.to_date("data_situacao_cadastral", "yyyyMMdd").alias("data_situacao_cadastral"),
+            F.regexp_replace("cep", r"\D", "").alias("cep"),
+        )
+        .where(F.col("data_inicio_atividade").isNotNull())
+        .join(F.broadcast(cep), F.col("cep") == F.col("_cep"), "left").drop("_cep")
     )
 
 
@@ -331,11 +405,10 @@ def hex_setor_mes_sql(estabelecimentos: str, contexto: str, history_start: str, 
              coalesce(e.aberturas, 0) AS aberturas, coalesce(e.baixas, 0) AS baixas,
              sum(coalesce(e.aberturas, 0) - coalesce(e.baixas, 0))
                OVER (PARTITION BY g.h3, g.setor ORDER BY g.mes) AS ativos,
-             sum(coalesce(e.aberturas, 0))
-               OVER (PARTITION BY g.h3, g.setor ORDER BY g.mes ROWS BETWEEN 23 PRECEDING AND CURRENT ROW) AS aberturas_24m,
-             sum(coalesce(e.baixas, 0))
-               OVER (PARTITION BY g.h3, g.setor ORDER BY g.mes ROWS BETWEEN 23 PRECEDING AND CURRENT ROW) AS baixas_24m
+             sum(coalesce(e.aberturas, 0)) OVER janela_24m AS aberturas_24m,
+             sum(coalesce(e.baixas, 0)) OVER janela_24m AS baixas_24m
       FROM grade g LEFT JOIN mensal e ON e.h3 = g.h3 AND e.setor = g.setor AND e.mes = g.mes
+      WINDOW janela_24m AS (PARTITION BY g.h3, g.setor ORDER BY g.mes ROWS BETWEEN 23 PRECEDING AND CURRENT ROW)
     ),
     vizinhos AS (   -- anéis 0, 1 e 2 de cada hexágono
       SELECT h3, v.cellid AS vizinho, v.distance AS anel
@@ -354,6 +427,48 @@ def hex_setor_mes_sql(estabelecimentos: str, contexto: str, history_start: str, 
     JOIN vizinhos z ON z.h3 = p.h3
     JOIN painel n ON n.h3 = z.vizinho AND n.setor = p.setor AND n.mes = p.mes
     GROUP BY p.h3, p.setor, p.mes
+    """
+
+
+def hex_segmento_mes_sql(comercio: str, history_start: str, as_of: str = "current_date()") -> str:
+    """Eventos mensais do comércio geral por hexágono e segmento, em formato ESPARSO.
+
+    Só existem linhas para os meses em que algo aconteceu; quem consome acumula no tempo e soma
+    nos anéis (geoscore.entorno). Além de aberturas e encerramentos, cada linha leva o que é
+    preciso para duas medidas point-in-time:
+
+    - idade média dos negócios ativos: `nascimento_*` é a soma do mês de nascimento (em meses
+      desde o início do histórico, negativo para quem abriu antes) dos que abriram e dos que
+      encerraram no mês. Acumulando a diferença tem-se a soma dos nascimentos de quem está ativo;
+    - histórico de mortalidade: `aberturas_falharam_24m` conta, no mês da ABERTURA, quem encerrou
+      antes de 24 meses. Só pode ser lido 25 meses depois, quando o desfecho já é conhecido.
+
+    Como no painel dos setores, eventos anteriores ao início do histórico caem no primeiro mês.
+    """
+    return f"""
+    WITH base AS (
+      SELECT h3, segmento, data_inicio_atividade AS inicio, encerrada,
+             greatest(coalesce(data_situacao_cadastral, data_inicio_atividade), data_inicio_atividade) AS fim,
+             CAST(months_between(trunc(data_inicio_atividade, 'MM'), DATE'{history_start}') AS INT) AS nascimento
+      FROM {comercio}
+      WHERE h3 IS NOT NULL
+    ),
+    eventos AS (
+      SELECT h3, segmento, greatest(trunc(inicio, 'MM'), DATE'{history_start}') AS mes,
+             1 AS abertura, 0 AS baixa, nascimento,
+             CAST(encerrada AND datediff(fim, inicio) < 730 AS INT) AS falhou_24m
+      FROM base
+      UNION ALL
+      SELECT h3, segmento, greatest(trunc(fim, 'MM'), DATE'{history_start}'), 0, 1, nascimento, 0
+      FROM base WHERE encerrada
+    )
+    SELECT h3, segmento, mes,
+           sum(abertura) AS aberturas, sum(baixa) AS baixas,
+           sum(abertura * nascimento) AS nascimento_aberturas, sum(baixa * nascimento) AS nascimento_baixas,
+           sum(falhou_24m) AS aberturas_falharam_24m
+    FROM eventos
+    WHERE mes < trunc({as_of}, 'MM')          -- só meses fechados
+    GROUP BY h3, segmento, mes
     """
 
 

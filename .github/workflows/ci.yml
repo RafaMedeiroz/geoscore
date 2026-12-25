@@ -1,0 +1,51 @@
+# Lint, tipos e testes a cada push e pull request.
+# Nenhum teste depende do landing real (data/ fica fora do repositório): os de lakehouse montam
+# landings mínimos e sobem um Spark local; os de pipeline fabricam os extratos em Parquet; os de
+# API leem os artefatos versionados em app/data.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  qualidade:
+    name: Lint e tipos
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Instalar dependências (exatamente as do uv.lock)
+        run: uv sync --locked --extra app --extra dev
+      - name: Ruff
+        run: uv run ruff check src app tests
+      - name: Mypy
+        run: uv run mypy
+
+  testes:
+    name: Testes (Spark + Delta locais)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Cache dos jars do Delta Lake
+        uses: actions/cache@v4
+        with:
+          path: ~/.ivy2
+          key: ivy-${{ hashFiles('uv.lock') }}
+      - name: Instalar dependências (exatamente as do uv.lock)
+        run: uv sync --locked --extra app --extra dev
+      - name: Pytest
+        run: uv run pytest -q

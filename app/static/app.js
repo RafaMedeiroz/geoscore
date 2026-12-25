@@ -437,6 +437,14 @@ function openSheet() {
       ${m.campeao === "gbdt" ? "o gradient boosting segue em uso e a rede fica como desafiante" : "a rede de grafos assume como modelo em uso"}.</p>`
       : `<p style="margin-top:8px">A rede de grafos não foi treinada neste estudo: ela processa o grafo inteiro de uma vez e,
       na escala de um estado, precisaria de treino em mini-batch.</p>`}
+      ${m.validacao ? `<p style="margin-top:8px"><strong>Outras leituras do mesmo modelo.</strong> Para a frente no tempo
+      (treina só com aberturas de desfecho já conhecido e prevê as de ${m.validacao.anos_de_teste[0]} a
+      ${m.validacao.anos_de_teste.at(-1)}, ano a ano), o AUC é ${f4(m.validacao.auc_temporal)}, contra
+      ${f4(m.validacao.auc_temporal_setor)} da taxa do setor; em lugar novo e ano futuro ao mesmo tempo,
+      ${f4(m.validacao.auc_espaco_tempo)}. Comparando apenas negócios do mesmo setor abertos no mesmo ano, o que
+      tira da conta o efeito do ano, ${f4(m.validacao.auc_dentro_de_setor_e_ano)}. A precisão média para prever
+      o encerramento é ${f4(m.validacao.pr_auc_fechamento)}, sobre um piso de ${f4(m.validacao.taxa_fechamento)}, e o
+      erro médio de calibração é de ${nf1.format(m.validacao.ece * 100)} p.p.</p>` : ""}
       ${m.por_setor ? `<p style="margin-top:8px">Por setor: ${state.meta.setores.map((x) => { const v = m.por_setor[x.key]; return v ?
         `<strong>${esc(x.label)}</strong>, ${nf.format(v.n)} aberturas, ${nf1.format(v.taxa_sobrevivencia * 100)}% sobrevivem 24 meses, AUC ${v.auc_gbdt === null ? "n/d" : f4(v.auc_gbdt)}` : ""; }).filter(Boolean).join("; ")}.</p>` : ""}</div>
     <div><h3>Do dado ao score</h3><ul>
@@ -503,7 +511,9 @@ async function boot() {
   $("demo-pill").hidden = meta.dados.modo !== "sintetico";
   map.jumpTo({ center: meta.cidade.center, zoom: meta.cidade.zoom ?? 10.3 });
   const m = meta.modelo;
-  $("model-chip-text").textContent = `${MODEL_NAMES[m.campeao]} · AUC ${m[m.campeao].auc.toFixed(2).replace(".", ",")} em validação espacial`;
+  const auc2 = (v) => v.toFixed(2).replace(".", ",");
+  $("model-chip-text").textContent = `${MODEL_NAMES[m.campeao]} · AUC ${auc2(m[m.campeao].auc)} em validação espacial`
+    + (m.validacao && m.campeao === "gbdt" ? `, ${auc2(m.validacao.auc_temporal)} na temporal` : "");
   $("sectors").hidden = meta.setores.length < 2;
   segmented($("sectors"), meta.setores, meta.setores[0].key, setSector);
   segmented($("metrics"), Object.entries(METRICS).map(([key, v]) => ({ key, label: v.label })), state.metric, (v) => {

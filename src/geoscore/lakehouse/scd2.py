@@ -35,7 +35,8 @@ def apply_snapshot(spark: SparkSession, path: str, snapshot: DataFrame, ref: str
         return {"referencia": ref, "novos": snapshot.count(), "alterados": 0}
 
     target = DeltaTable.forPath(spark, path)
-    last = target.toDF().agg(F.max("__START_AT")).first()[0]
+    ultima = target.toDF().agg(F.max("__START_AT")).first()
+    last = None if ultima is None else ultima[0]
     if last is not None and ref <= last:
         raise ValueError(f"Referência {ref} não é posterior à última aplicada ({last}).")
 

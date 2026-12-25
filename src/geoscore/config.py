@@ -92,6 +92,11 @@ SECTORS: tuple[Sector, ...] = PROFILE.sectors
 SECTOR_KEYS = [s.key for s in SECTORS]
 N_SECTORS = len(SECTORS)
 
+# Segmentos do comércio do entorno (todas as atividades do CNPJ, não só os setores do estudo).
+# A regra CNAE -> segmento mora em lakehouse/transforms.py (SEGMENTOS); um teste confere a sincronia.
+SEGMENT_KEYS = ["varejo_alimentar", "varejo_outros", "atacado_veiculos", "alimentacao", "saude", "educacao",
+                "beleza_pessoais", "lazer_esporte", "escritorios", "industria", "construcao", "transporte", "outros"]
+
 # --- Regras de produto ----------------------------------------------------
 MIN_POP_R1 = PROFILE.min_pop_r1
 MIN_JOBS_R1 = PROFILE.min_jobs_r1

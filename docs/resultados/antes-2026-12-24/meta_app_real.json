@@ -1,0 +1,284 @@
+{
+  "produto": "GeoScore",
+  "perfil": "demo",
+  "renda_nivel": "hexagono",
+  "cidade": {
+    "key": "demo",
+    "label": "São Paulo",
+    "ibge": "3550308",
+    "tom_receita": "7107",
+    "center": [
+      -46.6333,
+      -23.5505
+    ],
+    "zoom": 10.3
+  },
+  "dados": {
+    "modo": "real",
+    "aviso": "Estabelecimentos da base aberta de CNPJ da Receita Federal; endereços e população do IBGE (CNEFE e Censo 2022). O Censo 2022 não publica rendimento por setor censitário: este recorte não usa renda.",
+    "referencia": "2026-11",
+    "referencia_label": "novembro de 2026",
+    "qualidade": [
+      {
+        "label": "Retratos mensais carregados",
+        "valor": "2026-12"
+      },
+      {
+        "label": "Estabelecimentos dos setores do estudo",
+        "valor": "385.117"
+      },
+      {
+        "label": "Geocodificados pelo endereço exato",
+        "valor": "63,6%"
+      },
+      {
+        "label": "Geocodificados pelo centroide do CEP",
+        "valor": "33,0%"
+      },
+      {
+        "label": "Sem geocodificação (descartados)",
+        "valor": "3,3%"
+      },
+      {
+        "label": "População alocada nos hexágonos",
+        "valor": "11.115.788"
+      },
+      {
+        "label": "Regra situacao_conhecida (descarta)",
+        "valor": "1.097"
+      },
+      {
+        "label": "Regra encerramento_depois_da_abertura (avisa)",
+        "valor": "1"
+      }
+    ],
+    "fontes_ausentes": [
+      "Acesso a transporte",
+      "Renda do público"
+    ]
+  },
+  "grade": {
+    "h3_res": 8,
+    "hexagonos": 2047,
+    "elegiveis": 1426
+  },
+  "setores": [
+    {
+      "key": "farmacia",
+      "label": "Farmácia",
+      "cnae": "4771701",
+      "cnae_desc": "Comércio varejista de produtos farmacêuticos, sem manipulação de fórmulas",
+      "historico": {
+        "n": 3531,
+        "taxa_sobrevivencia": 0.8932313792126876,
+        "auc_gbdt": 0.5210233647139164
+      },
+      "elegiveis": 1426,
+      "sobrevivencia_media": 88.1,
+      "saturacao_mediana": 3.3,
+      "ativos": 4175
+    },
+    {
+      "key": "restaurante",
+      "label": "Restaurante",
+      "cnae": "5611201",
+      "cnae_desc": "Restaurantes e similares",
+      "historico": {
+        "n": 60108,
+        "taxa_sobrevivencia": 0.7554235709057031,
+        "auc_gbdt": 0.6141990859422835
+      },
+      "elegiveis": 1426,
+      "sobrevivencia_media": 72.4,
+      "saturacao_mediana": 24.9,
+      "ativos": 33526
+    },
+    {
+      "key": "cafe_lanchonete",
+      "label": "Café e lanchonete",
+      "cnae": "5611203",
+      "cnae_desc": "Lanchonetes, casas de chá, de sucos e similares",
+      "historico": {
+        "n": 55271,
+        "taxa_sobrevivencia": 0.7765193320185992,
+        "auc_gbdt": 0.5857951684607842
+      },
+      "elegiveis": 1426,
+      "sobrevivencia_media": 71.6,
+      "saturacao_mediana": 26.1,
+      "ativos": 34581
+    },
+    {
+      "key": "academia",
+      "label": "Academia",
+      "cnae": "9313100",
+      "cnae_desc": "Atividades de condicionamento físico",
+      "historico": {
+        "n": 7571,
+        "taxa_sobrevivencia": 0.8445383700964205,
+        "auc_gbdt": 0.5801570556934084
+      },
+      "elegiveis": 1426,
+      "sobrevivencia_media": 85.2,
+      "saturacao_mediana": 4.0,
+      "ativos": 6011
+    },
+    {
+      "key": "pet_shop",
+      "label": "Pet shop",
+      "cnae": "4789004",
+      "cnae_desc": "Comércio varejista de animais vivos e de artigos e alimentos para animais de estimação",
+      "historico": {
+        "n": 10777,
+        "taxa_sobrevivencia": 0.7693235594321239,
+        "auc_gbdt": 0.5710403782833852
+      },
+      "elegiveis": 1426,
+      "sobrevivencia_media": 72.9,
+      "saturacao_mediana": 6.5,
+      "ativos": 7318
+    },
+    {
+      "key": "minimercado",
+      "label": "Minimercado",
+      "cnae": "4712100",
+      "cnae_desc": "Comércio varejista de mercadorias em geral, com predominância de produtos alimentícios - minimercados, mercearias e armazéns",
+      "historico": {
+        "n": 28647,
+        "taxa_sobrevivencia": 0.8428456731944008,
+        "auc_gbdt": 0.5830694468733851
+      },
+      "elegiveis": 1426,
+      "sobrevivencia_media": 80.3,
+      "saturacao_mediana": 18.1,
+      "ativos": 20532
+    }
+  ],
+  "serie_labels": [
+    "2014",
+    "2015",
+    "2016",
+    "2017",
+    "2018",
+    "2019",
+    "2020",
+    "2021",
+    "2022",
+    "2023",
+    "2024",
+    "2025",
+    "2026"
+  ],
+  "fatores": [
+    {
+      "key": "concorrencia",
+      "label": "Concorrência direta"
+    },
+    {
+      "key": "populacao",
+      "label": "População do entorno"
+    },
+    {
+      "key": "empregos",
+      "label": "Empregos e serviços"
+    },
+    {
+      "key": "perfil",
+      "label": "Perfil dos moradores"
+    },
+    {
+      "key": "comercio",
+      "label": "Comércio vizinho"
+    },
+    {
+      "key": "rotatividade",
+      "label": "Rotatividade local"
+    }
+  ],
+  "regras": {
+    "min_pop_r1": 5000,
+    "min_empregos_r1": 5000,
+    "peso_sobrevivencia": 0.6,
+    "peso_espaco_em_branco": 0.4,
+    "horizonte_meses": 24
+  },
+  "modelo": {
+    "campeao": "gbdt",
+    "margem_desafiante": 0.005,
+    "n_treino": 165905,
+    "taxa_sobrevivencia": 78.5,
+    "gbdt": {
+      "auc": 0.6151,
+      "pr_auc": 0.8498,
+      "brier": 0.1637,
+      "logloss": 0.5053
+    },
+    "gnn": {
+      "auc": 0.6173,
+      "pr_auc": 0.8507,
+      "brier": 0.1638,
+      "logloss": 0.5055
+    },
+    "setor": {
+      "auc": 0.5498,
+      "pr_auc": 0.8112,
+      "brier": 0.1673,
+      "logloss": 0.516
+    },
+    "gbdt_auc_por_fold": [
+      0.6117,
+      0.6266,
+      0.6191,
+      0.6018,
+      0.6161
+    ],
+    "gnn_auc_por_fold": [
+      0.611,
+      0.6337,
+      0.6277,
+      0.6015,
+      0.6124
+    ],
+    "folds_vencidos_pela_gnn": 2,
+    "por_setor": {
+      "farmacia": {
+        "n": 3531,
+        "taxa_sobrevivencia": 0.8932313792126876,
+        "auc_gbdt": 0.5210233647139164
+      },
+      "restaurante": {
+        "n": 60108,
+        "taxa_sobrevivencia": 0.7554235709057031,
+        "auc_gbdt": 0.6141990859422835
+      },
+      "cafe_lanchonete": {
+        "n": 55271,
+        "taxa_sobrevivencia": 0.7765193320185992,
+        "auc_gbdt": 0.5857951684607842
+      },
+      "academia": {
+        "n": 7571,
+        "taxa_sobrevivencia": 0.8445383700964205,
+        "auc_gbdt": 0.5801570556934084
+      },
+      "pet_shop": {
+        "n": 10777,
+        "taxa_sobrevivencia": 0.7693235594321239,
+        "auc_gbdt": 0.5710403782833852
+      },
+      "minimercado": {
+        "n": 28647,
+        "taxa_sobrevivencia": 0.8428456731944008,
+        "auc_gbdt": 0.5830694468733851
+      }
+    },
+    "gbdt_cv_aleatoria_auc": 0.629,
+    "teto_auc": null
+  },
+  "medianas": {
+    "renda_r1": null,
+    "pop_r1": 52990,
+    "empregos_r1": null
+  },
+  "gerado_em": "2026-12-24T15:31:30+00:00"
+}
